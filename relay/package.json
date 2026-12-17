@@ -1,0 +1,13 @@
+{
+  "name": "solara-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "本机无头 Chrome 中转服务：为 Solara-C 等本地程序代理 GD音乐台 API（绕过 Cloudflare TLS 指纹拦截）",
+  "main": "relay.js",
+  "scripts": {
+    "start": "node relay.js"
+  },
+  "dependencies": {
+    "puppeteer-core": "^23.0.0"
+  }
+}

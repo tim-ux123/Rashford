@@ -1,0 +1,179 @@
+/* ─── 全屏歌词模式 (Fullscreen Lyrics Stage) ─────────────────────── */
+.fullscreen-lyrics {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    display: flex;
+    flex-direction: column;
+    opacity: 0;
+    visibility: hidden;
+    transform: scale(1.02);
+    transition: opacity 0.45s ease, transform 0.45s var(--spring-smooth, cubic-bezier(0.32, 0.72, 0, 1)), visibility 0.45s;
+}
+
+.fullscreen-lyrics.open {
+    opacity: 1;
+    visibility: visible;
+    transform: scale(1);
+}
+
+body.fs-lyrics-lock {
+    overflow: hidden;
+}
+
+/* 封面虚化背景 + 主题色渐变压底（随封面取色联动） */
+.fs-lyrics-bg {
+    position: absolute;
+    inset: -80px;
+    background-size: cover;
+    background-position: center;
+    filter: blur(70px) saturate(1.4) brightness(0.5);
+    transform: scale(1.15);
+    transition: background-image 0.6s ease;
+}
+
+.fs-lyrics-bg::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+        radial-gradient(ellipse at 50% 28%, color-mix(in srgb, var(--palette-accent, #a78bfa) 26%, transparent), transparent 62%),
+        linear-gradient(165deg, color-mix(in srgb, var(--palette-accent, #a78bfa) 16%, transparent), rgba(8, 8, 14, 0.82) 70%);
+}
+
+/* 顶栏：歌名 + 关闭 */
+.fs-lyrics-header {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 28px 40px 8px;
+}
+
+.fs-lyrics-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.fs-lyrics-meta #fsSongName {
+    font-size: 1.35rem;
+    font-weight: 800;
+    color: #fff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.fs-lyrics-meta #fsSongArtist {
+    font-size: 0.92rem;
+    color: rgba(255, 255, 255, 0.65);
+}
+
+.fs-lyrics-exit {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 18px;
+    border: 1px solid color-mix(in srgb, var(--palette-accent, #fff) 45%, transparent);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--palette-accent, #fff) 12%, transparent);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: var(--palette-accent, rgba(255, 255, 255, 0.9));
+    font-size: 0.88rem;
+    cursor: pointer;
+    transition: all 0.25s ease;
+}
+
+.fs-lyrics-exit:hover {
+    background: color-mix(in srgb, var(--palette-accent, #fff) 26%, transparent);
+    transform: translateY(-1px);
+}
+
+/* 歌词滚动区 */
+.fs-lyrics-scroll {
+    position: relative;
+    z-index: 2;
+    flex: 1;
+    overflow-y: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    padding: 30vh 0;
+}
+
+.fs-lyrics-scroll::-webkit-scrollbar {
+    display: none;
+}
+
+.fs-lyrics-content {
+    max-width: 820px;
+    margin: 0 auto;
+    padding: 0 40px;
+    display: flex;
+    flex-direction: column;
+    gap: 26px;
+}
+
+.fs-line {
+    font-size: 1.55rem;
+    font-weight: 700;
+    line-height: 1.5;
+    color: rgba(255, 255, 255, 0.85);
+    text-align: center;
+    cursor: pointer;
+    transition: opacity 0.5s ease, transform 0.5s var(--spring-smooth, ease), font-size 0.4s ease, color 0.4s ease;
+    will-change: opacity, transform;
+}
+
+.fs-line:hover {
+    color: var(--palette-accent, #fff);
+    text-shadow: 0 0 24px color-mix(in srgb, var(--palette-accent, #fff) 45%, transparent);
+}
+
+.fs-line.fs-current {
+    font-size: 2.15rem;
+    color: var(--palette-accent, #fff);
+    transform: scale(1.02);
+    text-shadow: 0 0 34px color-mix(in srgb, var(--palette-accent, #fff) 55%, transparent), 0 4px 30px rgba(0, 0, 0, 0.4);
+}
+
+.fs-line.fs-empty {
+    font-size: 1.2rem;
+    opacity: 0.5;
+    cursor: default;
+}
+
+/* 底部操作提示 */
+.fs-lyrics-hint {
+    position: relative;
+    z-index: 2;
+    text-align: center;
+    padding: 14px 0 26px;
+    font-size: 0.8rem;
+    color: rgba(255, 255, 255, 0.4);
+    letter-spacing: 0.08em;
+}
+
+/* 移动端适配 */
+@media (max-width: 768px) {
+    .fs-lyrics-header {
+        padding: 20px 20px 4px;
+    }
+
+    .fs-lyrics-content {
+        padding: 0 22px;
+        gap: 20px;
+    }
+
+    .fs-line {
+        font-size: 1.25rem;
+        text-align: left;
+    }
+
+    .fs-line.fs-current {
+        font-size: 1.7rem;
+    }
+}

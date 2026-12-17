@@ -1,0 +1,19 @@
+# Docker persistence
+data/
+.dev.vars
+
+# Cloudflare Wrangler local state
+.wrangler/
+
+# Node.js dependencies (standalone server)
+server/node_modules/
+
+# Local backups and temporary scripts
+*.backup.js
+
+# Relay service local data (Chrome profile / audio cache / dependencies)
+relay/node_modules/
+relay/chrome-profile/
+relay/chrome-profile-*/
+relay/audio-cache/
+
