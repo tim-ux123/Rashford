@@ -1,6 +1,6 @@
 # 🎧 Rashford
 
-> 个人自用的网页音乐播放器——在 **Solara 2.0** 基础上深度改造升级。
+> 个人自用的网页音乐播放器。
 
 ## ✨ 主要功能
 
@@ -20,7 +20,6 @@
 ├── index.html / login.html / css/ / js/   # 网页播放器前端
 ├── server/      # Express 服务（8787）：认证、账号、SQLite 存储、/proxy /stream /warm 代理
 ├── relay/       # 中转服务（8788）：无头 Chrome 过盾 + 官方接口快路径 + 音频磁盘缓存
-├── functions/   # 原 Cloudflare Pages Functions 代码
 ├── Dockerfile / docker-compose.yml
 └── data/        # 运行后生成（SQLite 数据库与密钥），已在 .gitignore 中忽略
 ```
