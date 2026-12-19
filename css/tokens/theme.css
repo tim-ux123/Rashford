@@ -17,9 +17,9 @@
     --component-bg: rgba(255, 255, 255, 0.18);
     --apple-glass-border: rgba(255, 255, 255, 0.45);
     --apple-glass-border-top: rgba(255, 255, 255, 0.82);
-    --apple-glass-blur: blur(28px) saturate(200%);
+    --apple-glass-blur: blur(18px) saturate(160%);
     --container-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.14), 0 0 1px 1px rgba(255, 255, 255, 0.45) inset;
-    --backdrop-blur: 24px;
+    --backdrop-blur: 16px;
 
     --text-color: #1d1d1f;
     --text-secondary-color: rgba(60, 60, 67, 0.75);
@@ -163,16 +163,27 @@ body.background-transitioning .background-stage__layer--transition {
     width: 140%;
     height: 140%;
     overflow: hidden;
-    filter: blur(50px) saturate(140%);
     pointer-events: none;
     opacity: 0.85;
     transform: translateZ(0);
 }
 
+/* 模糊放在每个光球自身：模糊纹理只栅格化一次，动画只走合成器 transform，
+   避免父级 filter 在每帧对整屏 4 个运动光球反复重算模糊（整体卡顿的主因之一） */
 .aurora-orb {
     position: absolute;
     border-radius: 42% 58% 70% 30% / 45% 45% 55% 55%;
+    filter: blur(50px) saturate(140%);
     will-change: transform;
+}
+
+/* 过渡层平时完全不可见：暂停其光球动画，只在背景切换的 0.8s 内运行，省掉一半常驻动画 */
+.background-stage__layer--transition .aurora-orb {
+    animation-play-state: paused;
+}
+
+body.background-transitioning .background-stage__layer--transition .aurora-orb {
+    animation-play-state: running;
 }
 
 .aurora-orb--1 {

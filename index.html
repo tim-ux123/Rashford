@@ -15,10 +15,8 @@
     <link rel="mask-icon" href="/favicon.svg" color="#5bbad5">
     <link rel="apple-touch-icon" sizes="180x180" href="/favicon.png">
     <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/favicon.png">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+    <!-- 图标字体自托管（本地 vendor），不再依赖外网 CDN；中文使用系统字体栈，去掉阻塞加载的 Google Fonts -->
+    <link rel="stylesheet" href="vendor/fontawesome/css/all.min.css">
     <link rel="stylesheet" href="css/style.css">
     <script src="js/i18n.js"></script>
     <script>
@@ -166,6 +164,9 @@
             </button>
             <div class="mobile-toolbar__title" id="mobileToolbarTitle">Rashford</div>
             <div class="mobile-toolbar__actions">
+                <button class="mobile-toolbar__button mobile-account-btn" id="mobileAccountBtn" type="button" aria-label="账号" title="账号">
+                    <svg class="apple-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                </button>
                 <button class="mobile-toolbar__button theme-toggle-button" id="mobileThemeToggle" type="button" aria-label="切换深浅色模式" title="切换深浅色模式">
                     <svg class="apple-svg-icon theme-icon theme-icon--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v1.5m0 16v1.5m-9.5-9.5H4m16 0h1.5m-2.6-6.4-.9.9M6.4 17.6l-.9.9m0-13 .9.9m11.3 11.3.9.9"/></svg>
                     <svg class="apple-svg-icon theme-icon theme-icon--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/><path d="M19 3v4m2-2h-4"/></svg>
@@ -201,9 +202,15 @@
 
         <div class="search-area spotlight-card" id="searchArea">
             <div class="search-header">
-                <div class="search-title-wrap">
-                    <h2 class="search-title">探索音乐</h2>
-                    <span class="search-subtitle">跨站曲库检索与批量管理</span>
+                <div class="search-header-left">
+                    <button type="button" class="search-back-btn" id="searchPageBackBtn" aria-label="返回播放器" title="返回播放器 (Esc)">
+                        <svg class="apple-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+                        <span>返回</span>
+                    </button>
+                    <div class="search-title-wrap">
+                        <h2 class="search-title">搜索音乐</h2>
+                        <span class="search-subtitle">跨站曲库检索 · 边输入边出结果</span>
+                    </div>
                 </div>
                 <button type="button" class="mobile-close-btn" id="mobileSearchClose" aria-label="关闭搜索">
                     <svg class="apple-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -261,7 +268,45 @@
                 </button>
             </div>
             <div id="searchResults" class="search-results">
+                <div class="search-selection-bar" id="searchSelectionBar" hidden>
+                    <span class="ssb-count" id="searchSelectionCount">已选 0 首</span>
+                    <div class="ssb-actions">
+                        <button type="button" class="ssb-btn ssb-btn--primary" id="ssbImportPlaylist">导入到播放列表</button>
+                        <button type="button" class="ssb-btn" id="ssbImportFavorites">导入到收藏</button>
+                        <button type="button" class="ssb-btn" id="ssbDownloadZip">打包下载</button>
+                        <button type="button" class="ssb-btn" id="ssbDownloadEach">逐首下载</button>
+                        <button type="button" class="ssb-btn ssb-btn--ghost" id="ssbClear">取消选择</button>
+                    </div>
+                </div>
+                <div id="searchLanding" class="search-landing"></div>
                 <div id="searchResultsList" class="search-results-list"></div>
+            </div>
+            <div class="search-download-status" id="searchDownloadStatus" hidden>
+                <div class="sdl-info">
+                    <span class="sdl-text" id="sdlText">准备下载…</span>
+                    <div class="sdl-bar"><div class="sdl-bar-fill" id="sdlBarFill"></div></div>
+                </div>
+                <button type="button" class="sdl-cancel" id="sdlCancelBtn">取消</button>
+            </div>
+            <div class="search-mini-player" id="searchMiniPlayer" aria-hidden="true">
+                <div class="smp-progress"><div class="smp-progress-fill" id="smpProgressFill"></div></div>
+                <div class="smp-cover" id="smpCover"><i class="fas fa-music"></i></div>
+                <div class="smp-meta">
+                    <span class="smp-title" id="smpTitle">未在播放</span>
+                    <span class="smp-artist" id="smpArtist"></span>
+                </div>
+                <div class="smp-actions">
+                    <button type="button" class="smp-btn" id="smpPrevBtn" aria-label="上一首" title="上一首">
+                        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5a1 1 0 0 1 1 1v12a1 1 0 1 1-2 0V6a1 1 0 0 1 1-1zm12.5 1.15a1 1 0 0 0-1.55-.83L8.5 11.17a1 1 0 0 0 0 1.66l8.45 5.85a1 1 0 0 0 1.55-.83V6.15z"/></svg>
+                    </button>
+                    <button type="button" class="smp-btn smp-btn--play" id="smpPlayPauseBtn" aria-label="播放或暂停" title="播放 / 暂停">
+                        <svg class="smp-icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5.5v13a1.5 1.5 0 0 0 2.3 1.28l10.5-6.5a1.5 1.5 0 0 0 0-2.56L9.3 4.22A1.5 1.5 0 0 0 7 5.5z"/></svg>
+                        <svg class="smp-icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h1zm11 0a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h1z"/></svg>
+                    </button>
+                    <button type="button" class="smp-btn" id="smpNextBtn" aria-label="下一首" title="下一首">
+                        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18 5a1 1 0 0 1 1 1v12a1 1 0 1 1-2 0V6a1 1 0 0 1 1-1zM5.5 6.15a1 1 0 0 1 1.55-.83l8.45 5.85a1 1 0 0 1 0 1.66l-8.45 5.85a1 1 0 0 1-1.55-.83V6.15z"/></svg>
+                    </button>
+                </div>
             </div>
             <div class="mobile-search-handle" id="mobileSearchHandle" role="button" aria-label="收起搜索" title="轻触或向上滑动收起搜索" tabindex="0"></div>
         </div>
@@ -692,6 +737,44 @@
         <div class="fs-lyrics-hint">点击歌词跳转 · 滚轮自由翻阅 · Esc / L 键退出</div>
     </div>
 
+<!-- 批量下载设置弹窗（音质 + 保存位置） -->
+<div id="batchDownloadModal" class="bdm-overlay" aria-hidden="true">
+    <div class="bdm-card" role="dialog" aria-modal="true" aria-labelledby="bdmTitle">
+        <div class="bdm-header">
+            <h3 id="bdmTitle">批量下载</h3>
+            <button type="button" class="bdm-close" id="bdmCloseBtn" aria-label="关闭">✕</button>
+        </div>
+        <div class="bdm-body">
+            <div class="bdm-count" id="bdmCount">已选 0 首</div>
+            <section class="bdm-section">
+                <div class="bdm-label">下载音质</div>
+                <div class="bdm-quality" id="bdmQuality">
+                    <button type="button" class="bdm-q-btn" data-quality="128">标准 128k</button>
+                    <button type="button" class="bdm-q-btn" data-quality="192">高品 192k</button>
+                    <button type="button" class="bdm-q-btn" data-quality="320">极高 320k</button>
+                    <button type="button" class="bdm-q-btn" data-quality="999">无损 FLAC</button>
+                </div>
+            </section>
+            <section class="bdm-section">
+                <div class="bdm-label">保存位置</div>
+                <div class="bdm-dest">
+                    <button type="button" class="bdm-dest-btn is-active" data-dest="default" id="bdmDestDefault">
+                        <i class="fas fa-download"></i><span>浏览器默认下载文件夹</span>
+                    </button>
+                    <button type="button" class="bdm-dest-btn" data-dest="folder" id="bdmDestFolder">
+                        <i class="fas fa-folder-open"></i><span id="bdmFolderLabel">选择文件夹 / 磁盘（含 U 盘）…</span>
+                    </button>
+                </div>
+                <div class="bdm-hint" id="bdmDirHint">可选择任意文件夹或 U 盘目录直接保存（需 Chrome / Edge 桌面版，首次使用需点击允许读写）</div>
+            </section>
+        </div>
+        <div class="bdm-footer">
+            <button type="button" class="bdm-btn bdm-btn--ghost" id="bdmCancelBtn">取消</button>
+            <button type="button" class="bdm-btn bdm-btn--primary" id="bdmStartBtn">开始下载</button>
+        </div>
+    </div>
+</div>
+
 <!-- 设置模态框 -->
 <div id="settingsModal" class="modal-overlay" aria-hidden="true">
     <div class="modal-content settings-content">
@@ -746,7 +829,6 @@
     <div id="debugInfoContent" class="debug-info-content"></div>
 </div>
 
-<script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
 <script type="module" src="js/app.js"></script>
 <script>
     if (window.__SOLARA_IS_MOBILE) {

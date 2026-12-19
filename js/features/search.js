@@ -45,6 +45,7 @@ export function showSearchResults(state, dom) {
     dom.searchResults.classList.add("show");
     dom.searchResults.removeAttribute("hidden");
     dom.searchResults.setAttribute("aria-hidden", "false");
+    syncSearchLanding(state, dom);
 }
 
 export function hideSearchResults(state, dom) {
@@ -192,6 +193,14 @@ export function updateImportSelectedButton(state, dom) {
         toolbar.classList.toggle("has-results", total > 0);
     }
 
+    // 顶部悬浮批量操作条：有选中歌曲时展示
+    const selBar = document.getElementById("searchSelectionBar");
+    if (selBar) {
+        selBar.hidden = !(count > 0 && total > 0);
+        const countEl = document.getElementById("searchSelectionCount");
+        if (countEl) countEl.textContent = `已选 ${count} 首`;
+    }
+
     updateSelectAllMenuItem(state, dom);
 
     const button = dom.importSelectedBtn;
@@ -237,6 +246,193 @@ export function resetSelectedSearchResults(state, dom) {
     state.selectedSearchResults.clear();
     indices.forEach(idx => updateSearchResultSelectionUI(idx, state, dom));
     updateImportSelectedButton(state, dom);
+}
+
+/**
+ * 搜索结果拖选（刷选）：
+ * - 桌面端：在歌曲行上按住鼠标上下拖动，经过的行自动勾选（移动 <6px 仍按普通点击处理）
+ * - 移动端：长按约 380ms 进入拖选，之后手指上下滑动连续勾选；拖动前移动视为滚动
+ * - 拖到列表上下边缘自动滚动；松手后吞掉一次 click，避免误触播放
+ */
+export function initSearchDragSelection(state, dom) {
+    const container = dom.searchResultsList || dom.searchResults;
+    const scroller = dom.searchResults || container;
+    if (!container || container.__dragSelectBound) return;
+    container.__dragSelectBound = true;
+
+    let pending = null;
+    let suppressClick = false;
+
+    const rowIndexAt = (x, y) => {
+        const el = document.elementFromPoint(x, y);
+        const row = el && el.closest ? el.closest(".search-result-item") : null;
+        if (!row || !container.contains(row)) return null;
+        const idx = Number(row.dataset.index);
+        return Number.isInteger(idx) && idx >= 0 ? idx : null;
+    };
+
+    const applyRange = (anchor, current, baseline) => {
+        const sel = ensureSelectedSearchResultsSet(state);
+        const start = Math.min(anchor, current);
+        const end = Math.max(anchor, current);
+        sel.clear();
+        baseline.forEach((v) => sel.add(v));
+        for (let i = start; i <= end; i++) sel.add(i);
+        container.querySelectorAll(".search-result-item").forEach((item) => {
+            const idx = Number(item.dataset.index);
+            const on = sel.has(idx);
+            applySelectionStateToElement(item, on);
+            item.classList.toggle("drag-range", on && idx >= start && idx <= end);
+        });
+        updateImportSelectedButton(state, dom);
+    };
+
+    const updateDragPoint = (p, x, y) => {
+        const idx = rowIndexAt(x, y);
+        if (idx !== null && idx !== p.lastIndex) {
+            p.lastIndex = idx;
+            applyRange(p.anchorIndex, idx, p.baseline);
+        }
+    };
+
+    const autoScrollTick = () => {
+        if (!pending || !pending.dragging) return;
+        const rect = scroller.getBoundingClientRect();
+        const edge = 46;
+        let dy = 0;
+        if (pending.lastY < rect.top + edge) {
+            dy = -Math.max(6, Math.min(22, (rect.top + edge - pending.lastY) * 0.35));
+        } else if (pending.lastY > rect.bottom - edge) {
+            dy = Math.max(6, Math.min(22, (pending.lastY - (rect.bottom - edge)) * 0.35));
+        }
+        if (dy !== 0) {
+            const before = scroller.scrollTop;
+            scroller.scrollTop += dy;
+            if (scroller.scrollTop !== before) {
+                const idx = rowIndexAt(pending.lastX, pending.lastY);
+                if (idx !== null && idx !== pending.lastIndex) {
+                    pending.lastIndex = idx;
+                    applyRange(pending.anchorIndex, idx, pending.baseline);
+                }
+            }
+        }
+        pending.raf = window.requestAnimationFrame(autoScrollTick);
+    };
+
+    const beginDrag = (p) => {
+        if (!p || p.dragging) return;
+        p.dragging = true;
+        p.baseline = new Set(ensureSelectedSearchResultsSet(state));
+        p.lastIndex = p.anchorIndex;
+        suppressClick = true;
+        container.classList.add("is-drag-selecting");
+        document.body.classList.add("search-drag-selecting");
+        try { window.getSelection && window.getSelection().removeAllRanges(); } catch (_) {}
+        applyRange(p.anchorIndex, p.anchorIndex, p.baseline);
+        p.raf = window.requestAnimationFrame(autoScrollTick);
+    };
+
+    const finish = (e) => {
+        if (!pending) return;
+        if (e && e.pointerId !== undefined && pending.pointerId !== undefined && e.pointerId !== pending.pointerId) return;
+        const p = pending;
+        pending = null;
+        if (p.timer) clearTimeout(p.timer);
+        if (p.raf) cancelAnimationFrame(p.raf);
+        if (p.dragging) {
+            container.classList.remove("is-drag-selecting");
+            document.body.classList.remove("search-drag-selecting");
+            container.querySelectorAll(".search-result-item.drag-range").forEach((el) => el.classList.remove("drag-range"));
+            setTimeout(() => { suppressClick = false; }, 80);
+        }
+    };
+
+    container.addEventListener("pointerdown", (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        const target = e.target;
+        if (!target || !target.closest) return;
+        if (target.closest(".search-result-actions, .search-result-select, button, .load-more-btn")) return;
+        const row = target.closest(".search-result-item");
+        if (!row) return;
+        const idx = Number(row.dataset.index);
+        if (!Number.isInteger(idx) || idx < 0) return;
+        suppressClick = false;
+        const p = {
+            pointerId: e.pointerId,
+            pointerType: e.pointerType || "mouse",
+            anchorIndex: idx,
+            startX: e.clientX,
+            startY: e.clientY,
+            lastX: e.clientX,
+            lastY: e.clientY,
+            lastIndex: idx,
+            dragging: false,
+            baseline: null,
+            timer: null,
+            raf: 0,
+        };
+        pending = p;
+        if (p.pointerType === "touch") {
+            // 手机：长按 380ms 进入选择模式（期间移动手指视为滚动，取消长按）
+            p.timer = setTimeout(() => {
+                if (pending === p && !p.dragging) {
+                    try { if (navigator.vibrate) navigator.vibrate(12); } catch (_) {}
+                    beginDrag(p);
+                }
+            }, 380);
+        }
+    });
+
+    document.addEventListener("pointermove", (e) => {
+        const p = pending;
+        if (!p) return;
+        if (e.pointerId !== undefined && p.pointerId !== undefined && e.pointerId !== p.pointerId) return;
+        p.lastX = e.clientX;
+        p.lastY = e.clientY;
+        if (!p.dragging) {
+            const dist = Math.hypot(e.clientX - p.startX, e.clientY - p.startY);
+            if (p.pointerType === "touch") {
+                if (dist > 10 && p.timer) {
+                    clearTimeout(p.timer);
+                    p.timer = null;
+                    pending = null;
+                }
+                return;
+            }
+            if (dist < 6) return;
+            beginDrag(p);
+        }
+        if (e.cancelable) e.preventDefault();
+        updateDragPoint(p, e.clientX, e.clientY);
+    }, { passive: false });
+    document.addEventListener("pointerup", finish);
+    // 触摸拖选期间浏览器会主动发出 pointercancel，此时不能结束拖选，交由 touchend 收尾
+    document.addEventListener("pointercancel", (e) => {
+        if (pending && pending.dragging && pending.pointerType === "touch") return;
+        finish(e);
+    });
+
+    // 触摸拖选：阻止页面滚动，并直接按触摸点更新选区（触摸的 pointermove 可能被浏览器接管）
+    container.addEventListener("touchmove", (e) => {
+        if (!pending || !pending.dragging) return;
+        if (e.cancelable) e.preventDefault();
+        const t = e.touches && e.touches[0];
+        if (!t) return;
+        pending.lastX = t.clientX;
+        pending.lastY = t.clientY;
+        updateDragPoint(pending, t.clientX, t.clientY);
+    }, { passive: false });
+    document.addEventListener("touchend", finish);
+    document.addEventListener("touchcancel", finish);
+
+    // 拖选结束后吞掉紧接着的 click，防止误触播放
+    container.addEventListener("click", (e) => {
+        if (suppressClick) {
+            suppressClick = false;
+            e.stopPropagation();
+            e.preventDefault();
+        }
+    }, true);
 }
 
 /**
@@ -310,6 +506,54 @@ export function clearSearchHistory() {
     try {
         localStorage.removeItem(SEARCH_HISTORY_STORAGE_KEY);
     } catch (e) { /* 忽略 */ }
+}
+
+export function removeSearchHistory(keyword) {
+    const kw = String(keyword || "").trim();
+    if (!kw) return;
+    const list = getSearchHistory().filter((k) => k !== kw);
+    try {
+        localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, JSON.stringify(list));
+    } catch (e) { /* 忽略 */ }
+}
+
+// 推荐搜索关键词（独立搜索页空态展示，点击即搜）
+const RECOMMENDED_KEYWORDS = [
+    "周杰伦", "林俊杰", "陈奕迅", "邓紫棋", "薛之谦", "晴天",
+    "稻香", "海阔天空", "江南", "富士山下", "夜曲", "后来",
+];
+
+// 渲染搜索落地页：最近搜索（可单条删除/清空）+ 推荐关键词
+export function renderSearchLanding(state, dom) {
+    const landing = document.getElementById("searchLanding");
+    if (!landing) return;
+    const history = getSearchHistory();
+    const historyHtml = history.length
+        ? history.map((kw) => `<span class="search-landing-chip" data-search-keyword="${escapeHtmlText(kw)}" role="button" tabindex="0">${escapeHtmlText(kw)}<button type="button" class="search-landing-chip-remove" data-remove-history="${escapeHtmlText(kw)}" aria-label="删除这条搜索记录" title="删除">×</button></span>`).join("")
+        : `<span class="search-landing-empty-tip">还没有搜索记录，试试下面的推荐吧</span>`;
+    const recommendHtml = RECOMMENDED_KEYWORDS
+        .map((kw) => `<button type="button" class="search-landing-chip" data-search-keyword="${escapeHtmlText(kw)}">${escapeHtmlText(kw)}</button>`)
+        .join("");
+    landing.innerHTML = `
+        <section class="search-landing-section">
+            <div class="search-landing-section-title"><span>最近搜索</span>${history.length ? '<button type="button" class="search-landing-clear" id="searchHistoryClearBtn">清空</button>' : ""}</div>
+            <div class="search-landing-chips">${historyHtml}</div>
+        </section>
+        <section class="search-landing-section">
+            <div class="search-landing-section-title"><span>推荐搜索</span></div>
+            <div class="search-landing-chips">${recommendHtml}</div>
+        </section>`;
+}
+
+// 同步落地页与结果列表显隐：没有结果且不在搜索中时展示落地页
+export function syncSearchLanding(state, dom) {
+    renderSearchLanding(state, dom);
+    const results = dom.searchResults || document.getElementById("searchResults");
+    const list = dom.searchResultsList || document.getElementById("searchResultsList");
+    if (!results || !list) return;
+    const searching = list.classList.contains("is-searching");
+    const hasContent = list.children.length > 0;
+    results.classList.toggle("show-landing", !searching && !hasContent);
 }
 
 function escapeHtmlText(text) {
@@ -595,6 +839,7 @@ export async function performSearch(isLiveSearch = false, state, dom, callbacks 
         if (listContainer) {
             listContainer.classList.add("is-searching");
         }
+        syncSearchLanding(state, dom);
 
         log(`[搜索发起] 关键词: "${query}", 音源: ${source}, 实时: ${isLiveSearch}`);
 
@@ -613,6 +858,7 @@ export async function performSearch(isLiveSearch = false, state, dom, callbacks 
                 listContainer.innerHTML = `<div class="search-inline-empty">未找到与「${escapeHtmlText(query)}」相关的歌曲</div>`;
             }
             updateImportSelectedButton(state, dom);
+            syncSearchLanding(state, dom);
             log(`[搜索结果] 未匹配到相关歌曲`);
             return;
         }
@@ -622,6 +868,7 @@ export async function performSearch(isLiveSearch = false, state, dom, callbacks 
             totalCount: results.length,
         }, state, dom, callbacks);
         persistLastSearchState(state);
+        syncSearchLanding(state, dom);
         log(`[搜索完成] 当前已呈现 ${state.searchResults.length} 首歌曲结果`);
 
         if (state.searchResults.length === 0) {
@@ -632,13 +879,14 @@ export async function performSearch(isLiveSearch = false, state, dom, callbacks 
         if (error && error.name === "AbortError") return; // 主动取消的请求静默退出
         if (seq !== searchRequestSeq) return;
         console.error("搜索失败:", error);
-        if (!isLiveSearch) {
-            showNotification("搜索失败，请稍后重试", "error", dom);
-            hideSearchResults(state, dom);
-        } else if (listContainer && state.searchResults.length === 0) {
-            // 实时搜索失败且没有旧结果可保留 → 列表内提示，不弹 toast 打扰输入
+        // 搜索页不因失败自动关闭：在结果区就地提示
+        if (listContainer && state.searchResults.length === 0) {
             listContainer.innerHTML = '<div class="search-inline-empty">搜索失败，请检查网络后重试</div>';
         }
+        if (!isLiveSearch) {
+            showNotification("搜索失败，请稍后重试", "error", dom);
+        }
+        syncSearchLanding(state, dom);
         log(`[搜索异常] 出错: ${error.message || error}`);
     } finally {
         if (seq === searchRequestSeq) {
@@ -839,5 +1087,7 @@ export function clearSearchResults(state, dom) {
     if (dom.searchClearBtn) {
         dom.searchClearBtn.style.display = "none";
     }
+    // 清空后展示搜索落地页（历史 + 推荐）
+    syncSearchLanding(state, dom);
 }
 

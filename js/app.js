@@ -76,6 +76,7 @@ import {
 import {
     getSongKey,
     renderPlaylist,
+    appendPlaylistSong,
     updatePlaylistHighlight,
     updatePlaylistActionStates,
     switchLibraryTab,
@@ -119,8 +120,12 @@ import {
     clearSearchResults,
     getSearchHistory,
     clearSearchHistory,
-    addSearchHistory
+    removeSearchHistory,
+    addSearchHistory,
+    syncSearchLanding,
+    initSearchDragSelection
 } from "./features/search.js";
+import { openBatchDownloadDialog } from "./features/batch-download.js";
 import {
     updatePlayModeUI,
     togglePlayMode,
@@ -177,6 +182,18 @@ window.__rashfordSaveFavorites = () => saveFavoriteState();
 // 封面图片前端内存持久缓存
 const coverPicMemoryCache = new Map();
 
+// 网易云封面原图常为上千像素大图：统一下采样到 500px，降低图片解码与后端取色耗时
+function optimizeCoverUrl(url) {
+    const safe = preferHttpsUrl(url);
+    if (!safe) return safe;
+    try {
+        if (/music\.126\.net/i.test(safe) && !/[?&]param=/.test(safe)) {
+            return `${safe}${safe.includes("?") ? "&" : "?"}param=500y500`;
+        }
+    } catch (_) { /* ignore */ }
+    return safe;
+}
+
 // 预取下一首封面直链：只填缓存不动 DOM，切歌时 setAlbumCoverImage 直接命中
 export async function prefetchCover(song) {
     if (!song) return;
@@ -190,18 +207,66 @@ export async function prefetchCover(song) {
     };
     try {
         if (isDirect(song.pic)) {
-            preload(preferHttpsUrl(song.pic));
+            preload(optimizeCoverUrl(song.pic));
         } else if (isDirect(song.pic_id)) {
-            preload(preferHttpsUrl(song.pic_id));
+            preload(optimizeCoverUrl(song.pic_id));
         } else if (song.pic_id) {
             const picData = await API.fetchJson(API.getPicUrl(song));
             if (picData && picData.url) {
-                preload(preferHttpsUrl(picData.url));
+                preload(optimizeCoverUrl(picData.url));
             }
         }
     } catch (e) {
         // 预热失败忽略
     }
+}
+
+// 独立搜索页底部迷你播放条：同步当前歌曲封面/歌名/播放状态/进度
+function updateSearchMiniPlayer() {
+    const bar = document.getElementById("searchMiniPlayer");
+    if (!bar) return;
+    const song = state.currentSong;
+    if (!song) {
+        bar.classList.remove("has-song", "is-playing");
+        return;
+    }
+    bar.classList.add("has-song");
+    const titleEl = document.getElementById("smpTitle");
+    const artistEl = document.getElementById("smpArtist");
+    const coverEl = document.getElementById("smpCover");
+    if (titleEl) titleEl.textContent = song.name || "未知歌曲";
+    if (artistEl) {
+        artistEl.textContent = Array.isArray(song.artist) ? song.artist.join(" / ") : (song.artist || "未知艺术家");
+    }
+    if (coverEl) {
+        const coverUrl = state.currentArtworkUrl || "";
+        const cur = coverEl.querySelector("img");
+        if (coverUrl && /^(https?:|\/)/i.test(coverUrl)) {
+            if (cur) {
+                if (cur.getAttribute("src") !== coverUrl) cur.src = coverUrl;
+            } else {
+                const img = document.createElement("img");
+                img.alt = "";
+                img.src = coverUrl;
+                img.addEventListener("error", () => img.remove(), { once: true });
+                coverEl.innerHTML = "";
+                coverEl.appendChild(img);
+            }
+        } else if (!cur) {
+            coverEl.innerHTML = '<i class="fas fa-music"></i>';
+        }
+    }
+    const audio = dom.audioPlayer;
+    bar.classList.toggle("is-playing", Boolean(audio && !audio.paused));
+}
+
+function updateSearchMiniProgress() {
+    const fill = document.getElementById("smpProgressFill");
+    if (!fill) return;
+    const audio = dom.audioPlayer;
+    const d = audio && audio.duration;
+    const pct = d && isFinite(d) && d > 0 ? Math.min(100, Math.max(0, (audio.currentTime / d) * 100)) : 0;
+    fill.style.width = `${pct}%`;
 }
 
 // 歌曲信息更新
@@ -212,6 +277,7 @@ export async function updateCurrentSongInfo(song, options = {}) {
         dom.currentSongArtist.textContent = "未知艺术家";
         showAlbumCoverPlaceholder(dom, state);
         updateFavoriteIcons(state, dom);
+        updateSearchMiniPlayer();
         return;
     }
 
@@ -234,14 +300,14 @@ export async function updateCurrentSongInfo(song, options = {}) {
             }
             // 2. 歌曲本身自带直接可用的图片 URL（如雷达抓取到的数据），直接使用并存入缓存
             else if (isDirectUrl(song.pic)) {
-                const finalPicUrl = preferHttpsUrl(song.pic);
+                const finalPicUrl = optimizeCoverUrl(song.pic);
                 coverPicMemoryCache.set(cacheKey, finalPicUrl);
                 setAlbumCoverImage(finalPicUrl, dom, state);
                 scheduleDeferredPaletteUpdate(finalPicUrl, state, dom, {}, debugLog);
             }
             // 3. pic_id 本身就是图片 URL
             else if (isDirectUrl(song.pic_id)) {
-                const finalPicUrl = preferHttpsUrl(song.pic_id);
+                const finalPicUrl = optimizeCoverUrl(song.pic_id);
                 coverPicMemoryCache.set(cacheKey, finalPicUrl);
                 setAlbumCoverImage(finalPicUrl, dom, state);
                 scheduleDeferredPaletteUpdate(finalPicUrl, state, dom, {}, debugLog);
@@ -254,7 +320,7 @@ export async function updateCurrentSongInfo(song, options = {}) {
                 // 快速切歌时旧请求可能晚到：已不是当前歌曲则丢弃，避免旧封面盖掉新封面
                 if (state.currentSong !== song) return;
                 if (picData && picData.url) {
-                    const finalPicUrl = preferHttpsUrl(picData.url);
+                    const finalPicUrl = optimizeCoverUrl(picData.url);
                     coverPicMemoryCache.set(cacheKey, finalPicUrl);
                     setAlbumCoverImage(finalPicUrl, dom, state);
                     scheduleDeferredPaletteUpdate(finalPicUrl, state, dom, {}, debugLog);
@@ -274,6 +340,7 @@ export async function updateCurrentSongInfo(song, options = {}) {
 
     // 实时同步主播放界面爱心状态与列表收藏标记
     updateFavoriteIcons(state, dom);
+    updateSearchMiniPlayer();
 }
 
 let pendingArtworkTimer = null;
@@ -405,11 +472,7 @@ export async function playSearchResult(index) {
     // 点了结果说明这个词就是用户想要的，记入搜索历史
     if (state.searchKeyword) addSearchHistory(state.searchKeyword);
 
-    // 播放搜索结果单曲后，自动收起搜索面板返回首页（保留输入框关键词与搜索结果缓存）
-    hideSearchResults(state, dom);
-    if (window.SolaraMobileBridge?.handlers?.closeSearch) {
-        window.SolaraMobileBridge.handlers.closeSearch();
-    }
+    // 点歌后留在独立搜索页继续浏览找歌（底部迷你播放条控制播放；返回按钮回到播放器）
 
     // 检查歌曲是否已在播放列表中
     let existingIndex = state.playlistSongs.findIndex(s => getSongKey(s) === getSongKey(song));
@@ -418,7 +481,9 @@ export async function playSearchResult(index) {
     } else {
         state.playlistSongs.push(song);
         state.currentTrackIndex = state.playlistSongs.length - 1;
-        renderPlaylist(state, dom, getPlaylistCallbacks());
+        appendPlaylistSong(state, dom, getPlaylistCallbacks(), song, state.currentTrackIndex);
+        // 追加时列表高亮纠偏仍按"上一首正在播放的歌"回写索引，这里在真正切歌前重新锁定新歌下标
+        state.currentTrackIndex = state.playlistSongs.length - 1;
     }
 
     state.currentPlaylist = "playlist";
@@ -578,7 +643,11 @@ function getSearchCallbacks() {
         updateFavoriteIcons: () => updateFavoriteIcons(state, dom),
         toggleFavorite: (song) => toggleFavorite(song, state, dom, { saveFavoriteState }),
         playSearchResult,
-        showQualityMenu: (e, idx) => showQualityMenu(e, idx, "search")
+        showQualityMenu: (e, idx) => showQualityMenu(e, idx, "search"),
+        savePlayerState,
+        saveFavoriteState,
+        renderPlaylist: () => renderPlaylist(state, dom, getPlaylistCallbacks()),
+        renderFavorites: () => renderFavorites(state, dom)
     };
 }
 
@@ -801,8 +870,8 @@ function setupEventHandlers() {
     }
 
     // Audio 原生事件
-    dom.audioPlayer.addEventListener("play", () => updatePlayPauseButton(dom));
-    dom.audioPlayer.addEventListener("pause", () => updatePlayPauseButton(dom));
+    dom.audioPlayer.addEventListener("play", () => { updatePlayPauseButton(dom); updateSearchMiniPlayer(); });
+    dom.audioPlayer.addEventListener("pause", () => { updatePlayPauseButton(dom); updateSearchMiniPlayer(); });
     dom.audioPlayer.addEventListener("ended", () => autoPlayNext(state, dom, getAudioCallbacks()));
     dom.audioPlayer.addEventListener("timeupdate", () => {
         const currentTime = dom.audioPlayer.currentTime || 0;
@@ -812,6 +881,7 @@ function setupEventHandlers() {
             updateProgressBarBackground(dom, currentTime, Number(dom.progressBar.max));
         }
         syncLyrics(state, dom);
+        updateSearchMiniProgress();
     });
     dom.audioPlayer.addEventListener("loadedmetadata", () => {
         const duration = dom.audioPlayer.duration || 0;
@@ -821,6 +891,7 @@ function setupEventHandlers() {
         dom.progressBar.value = storedTime;
         dom.currentTimeDisplay.textContent = formatTime(storedTime);
         updateProgressBarBackground(dom, storedTime, duration);
+        updateSearchMiniProgress();
     });
 
     // 搜索交互
@@ -873,6 +944,8 @@ function setupEventHandlers() {
                 dom.searchResults.setAttribute("aria-hidden", "false");
                 dom.searchResults.classList.add("show");
             }
+            updateSearchMiniPlayer();
+            syncSearchLanding(state, dom);
 
             const currentVal = dom.searchInput.value ? dom.searchInput.value.trim() : "";
             const listContainer = dom.searchResultsList || dom.searchResults;
@@ -964,6 +1037,9 @@ function setupEventHandlers() {
             const hideHistoryPanel = () => { historyPanel.hidden = true; };
 
             const renderHistoryPanel = () => {
+                // 独立搜索页已用落地页展示「最近搜索」，停用旧的输入框下拉面板
+                historyPanel.hidden = true;
+                return;
                 // 有输入内容时不弹历史面板，避免打字/移动光标时被遮挡
                 if (dom.searchInput.value && dom.searchInput.value.trim()) {
                     historyPanel.hidden = true;
@@ -1036,6 +1112,82 @@ function setupEventHandlers() {
                 if (historyPanel.contains(e.target)) return;
                 if (e.target === dom.searchInput) return;
                 hideHistoryPanel();
+            });
+        }
+
+        // 独立搜索页：返回按钮 + 落地页（最近搜索/推荐关键词）+ 底部迷你播放条
+        const searchPageBackBtn = document.getElementById("searchPageBackBtn");
+        if (searchPageBackBtn) {
+            searchPageBackBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                handleCloseSearch();
+            });
+        }
+        const searchLanding = document.getElementById("searchLanding");
+        if (searchLanding) {
+            searchLanding.addEventListener("click", (e) => {
+                const removeBtn = e.target.closest("[data-remove-history]");
+                if (removeBtn) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    removeSearchHistory(removeBtn.getAttribute("data-remove-history"));
+                    syncSearchLanding(state, dom);
+                    return;
+                }
+                if (e.target.closest("#searchHistoryClearBtn")) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    clearSearchHistory();
+                    syncSearchLanding(state, dom);
+                    return;
+                }
+                const chip = e.target.closest("[data-search-keyword]");
+                if (!chip) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const kw = chip.getAttribute("data-search-keyword") || "";
+                if (!kw) return;
+                cancelLiveSearchTimer();
+                dom.searchInput.value = kw;
+                lastLiveSearchedKeyword = kw;
+                if (dom.searchClearBtn) dom.searchClearBtn.style.display = "flex";
+                performSearch(false, state, dom, getSearchCallbacks(), debugLog);
+            });
+        }
+        const smpPrevBtn = document.getElementById("smpPrevBtn");
+        if (smpPrevBtn) smpPrevBtn.addEventListener("click", (e) => { e.stopPropagation(); window.playPrevious(); });
+        const smpNextBtn = document.getElementById("smpNextBtn");
+        if (smpNextBtn) smpNextBtn.addEventListener("click", (e) => { e.stopPropagation(); window.playNext(); });
+        const smpPlayPauseBtn = document.getElementById("smpPlayPauseBtn");
+        if (smpPlayPauseBtn) smpPlayPauseBtn.addEventListener("click", (e) => { e.stopPropagation(); togglePlayPause(); });
+
+        // 拖选（鼠标按住上下刷选 / 手机长按拖选）与顶部悬浮批量操作条
+        initSearchDragSelection(state, dom);
+        const searchSelectionBar = document.getElementById("searchSelectionBar");
+        if (searchSelectionBar) {
+            searchSelectionBar.addEventListener("click", (e) => {
+                e.stopPropagation();
+                if (e.target.closest("#ssbImportPlaylist")) {
+                    importSelectedSearchResults("playlist", state, dom, getSearchCallbacks());
+                    return;
+                }
+                if (e.target.closest("#ssbImportFavorites")) {
+                    importSelectedSearchResults("favorites", state, dom, getSearchCallbacks());
+                    return;
+                }
+                const dlZipBtn = e.target.closest("#ssbDownloadZip");
+                const dlEachBtn = e.target.closest("#ssbDownloadEach");
+                if (dlZipBtn || dlEachBtn) {
+                    const indices = Array.from(state.selectedSearchResults || [])
+                        .filter((n) => Number.isInteger(n) && n >= 0)
+                        .sort((a, b) => a - b);
+                    const songs = indices.map((i) => (state.searchResults || [])[i]).filter(Boolean);
+                    openBatchDownloadDialog(songs, dom, dlZipBtn ? "zip" : "each", state.playbackQuality || "320");
+                    return;
+                }
+                if (e.target.closest("#ssbClear")) {
+                    resetSelectedSearchResults(state, dom);
+                }
             });
         }
     }
@@ -1440,11 +1592,23 @@ function setupEventHandlers() {
     // 避免双重绑定 + stopPropagation 导致移动端搜索面板关不掉
 
     // 点击空白处收起搜索结果（仅在桌面端生效；移动端搜索面板由右上角 X 按钮专门关闭）
+    // 记录按下时是否在搜索页内：聚焦输入框会立刻切换为搜索页布局，click 目标可能漂移到搜索页外
+    let pointerDownInsideSearchArea = false;
+    document.addEventListener("pointerdown", (e) => {
+        pointerDownInsideSearchArea = Boolean(e.target && e.target.closest && e.target.closest(".search-area"));
+    }, true);
     document.addEventListener("click", (e) => {
         if (!state.isSearchMode) return;
 
         const isMobile = isMobileView || document.body?.classList.contains("mobile-view") || document.documentElement?.classList.contains("mobile-view");
         if (isMobile) {
+            return;
+        }
+
+        const startedInside = pointerDownInsideSearchArea;
+        pointerDownInsideSearchArea = false;
+        // 独立搜索页：页面内部任意点击都不收起，只有返回按钮 / Esc / 点击容器外部空白才离开
+        if (startedInside || e.target.closest(".search-area")) {
             return;
         }
 
@@ -1728,39 +1892,247 @@ export async function handleManualCloudSync() {
 
 window.syncFromCloud = handleManualCloudSync;
 
-// 账号标识：显示当前用户 / 登录入口 / 退出
+// 账号标识：显示当前用户 / 修改密码 / 切换账号 / 退出（桌面端 + 移动端共用一套弹层）
 function initUserChip() {
     const btn = document.getElementById("userChipBtn");
     const nameEl = document.getElementById("userChipName");
-    if (!btn) return;
+    const mobileBtn = document.getElementById("mobileAccountBtn");
+    if (!btn && !mobileBtn) return;
 
     let loggedIn = false;
+    let isGuest = false;
+    let currentUsername = "";
+
+    const doLeaveAccount = async (switchAccount = false) => {
+        try {
+            await fetch("/api/logout", { method: "POST", credentials: "include" });
+        } catch { /* ignore */ }
+        try { localStorage.clear(); } catch { /* ignore */ }
+        window.location.href = switchAccount ? "/login?switch=1" : "/login";
+    };
+
+    /* ── 账号菜单弹层（桌面端/移动端共用） ── */
+    let accountPop = null;
+    const closeAccountPop = () => { if (accountPop) accountPop.hidden = true; };
+    const paintAccountPop = () => {
+        if (!accountPop) return;
+        const nameNode = accountPop.querySelector("#accountPopName");
+        const subNode = accountPop.querySelector("#accountPopSub");
+        const avatar = accountPop.querySelector("#accountPopAvatar");
+        const logoutBtn = accountPop.querySelector("#accountPopLogoutBtn");
+        const changePwdBtn = accountPop.querySelector("#accountPopChangePwdBtn");
+        const switchBtn = accountPop.querySelector("#accountPopSwitchBtn");
+        if (nameNode) nameNode.textContent = loggedIn ? (currentUsername || "已登录") : (isGuest ? "游客模式" : "未登录");
+        if (subNode) subNode.textContent = loggedIn ? "当前登录账号" : (isGuest ? "登录后可保存歌单与收藏" : "未登录");
+        if (avatar) avatar.textContent = loggedIn ? String(currentUsername || "U").trim().charAt(0).toUpperCase() : (isGuest ? "游" : "?");
+        if (logoutBtn) logoutBtn.textContent = loggedIn ? "退出登录" : (isGuest ? "登录 / 注册" : "去登录");
+        if (changePwdBtn) changePwdBtn.style.display = loggedIn ? "" : "none";
+        if (switchBtn) switchBtn.style.display = loggedIn ? "" : "none";
+    };
+    const ensureAccountPop = () => {
+        if (accountPop) return accountPop;
+        accountPop = document.createElement("div");
+        accountPop.className = "mobile-account-pop account-pop";
+        accountPop.id = "accountPop";
+        accountPop.hidden = true;
+        accountPop.innerHTML = `
+            <div class="mobile-account-pop-header">
+                <div class="mobile-account-pop-avatar" id="accountPopAvatar">U</div>
+                <div class="mobile-account-pop-meta">
+                    <div class="mobile-account-pop-name" id="accountPopName">加载中…</div>
+                    <div class="mobile-account-pop-sub" id="accountPopSub">当前登录账号</div>
+                </div>
+            </div>
+            <div class="account-pop-actions">
+                <button type="button" class="account-pop-item" id="accountPopChangePwdBtn"><i class="fas fa-key"></i><span>修改密码</span></button>
+                <button type="button" class="account-pop-item" id="accountPopSwitchBtn"><i class="fas fa-right-left"></i><span>切换账号</span></button>
+                <button type="button" class="mobile-account-pop-logout" id="accountPopLogoutBtn">退出登录</button>
+            </div>
+        `;
+        accountPop.addEventListener("click", (e) => e.stopPropagation());
+        accountPop.querySelector("#accountPopChangePwdBtn").addEventListener("click", () => {
+            closeAccountPop();
+            if (!loggedIn) { window.location.href = "/login"; return; }
+            openChangePasswordDialog();
+        });
+        accountPop.querySelector("#accountPopSwitchBtn").addEventListener("click", () => {
+            closeAccountPop();
+            if (!loggedIn) { window.location.href = "/login"; return; }
+            doLeaveAccount(true);
+        });
+        accountPop.querySelector("#accountPopLogoutBtn").addEventListener("click", () => {
+            closeAccountPop();
+            if (!loggedIn) { window.location.href = "/login"; return; }
+            doLeaveAccount(false);
+        });
+        document.body.appendChild(accountPop);
+        document.addEventListener("click", (e) => {
+            if (!accountPop || accountPop.hidden) return;
+            if (accountPop.contains(e.target)) return;
+            if (btn && btn.contains(e.target)) return;
+            if (mobileBtn && mobileBtn.contains(e.target)) return;
+            closeAccountPop();
+        });
+        document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAccountPop(); });
+        return accountPop;
+    };
+    const openAccountPop = (anchor, kind) => {
+        ensureAccountPop();
+        paintAccountPop();
+        if (kind === "desktop" && anchor && anchor.getBoundingClientRect) {
+            const rect = anchor.getBoundingClientRect();
+            accountPop.style.top = `${Math.round(rect.bottom + 8)}px`;
+            accountPop.style.right = `${Math.max(12, Math.round(window.innerWidth - rect.right))}px`;
+        } else {
+            accountPop.style.top = "";
+            accountPop.style.right = "";
+        }
+        accountPop.hidden = false;
+    };
+
+    /* ── 修改密码弹窗 ── */
+    let pwdModal = null;
+    const ensurePwdModal = () => {
+        if (pwdModal) return pwdModal;
+        pwdModal = document.createElement("div");
+        pwdModal.className = "modal-overlay account-pwd-overlay";
+        pwdModal.id = "accountPwdModal";
+        pwdModal.setAttribute("aria-hidden", "true");
+        pwdModal.innerHTML = `
+          <div class="modal-content account-pwd-content" role="dialog" aria-modal="true" aria-label="修改密码">
+            <div class="account-pwd-title">修改密码</div>
+            <div class="account-pwd-sub">当前账号：<span id="accountPwdUser"></span></div>
+            <div class="account-pwd-form">
+              <label class="account-pwd-field">当前密码
+                <input type="password" id="accountPwdCurrent" placeholder="请输入当前密码" autocomplete="current-password">
+              </label>
+              <label class="account-pwd-field">新密码
+                <input type="password" id="accountPwdNew" placeholder="6-64 位新密码" autocomplete="new-password">
+              </label>
+              <label class="account-pwd-field">确认新密码
+                <input type="password" id="accountPwdConfirm" placeholder="再输入一次新密码" autocomplete="new-password">
+              </label>
+              <div class="account-pwd-error" id="accountPwdError" hidden></div>
+            </div>
+            <div class="account-pwd-actions">
+              <button type="button" class="account-pwd-btn ghost" id="accountPwdCancel">取消</button>
+              <button type="button" class="account-pwd-btn primary" id="accountPwdSubmit">确认修改</button>
+            </div>
+          </div>`;
+        document.body.appendChild(pwdModal);
+        const close = () => {
+            pwdModal.classList.remove("show");
+            pwdModal.setAttribute("aria-hidden", "true");
+        };
+        pwdModal._close = close;
+        pwdModal.addEventListener("click", (e) => { if (e.target === pwdModal) close(); });
+        pwdModal.querySelector("#accountPwdCancel").addEventListener("click", close);
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && pwdModal.classList.contains("show")) close();
+        });
+        const submitBtn = pwdModal.querySelector("#accountPwdSubmit");
+        const showErr = (msg) => {
+            const el = pwdModal.querySelector("#accountPwdError");
+            el.textContent = msg;
+            el.hidden = !msg;
+        };
+        const submit = async () => {
+            if (submitBtn.disabled) return;
+            const cur = pwdModal.querySelector("#accountPwdCurrent").value;
+            const nw = pwdModal.querySelector("#accountPwdNew").value;
+            const cf = pwdModal.querySelector("#accountPwdConfirm").value;
+            if (!cur) return showErr("请输入当前密码");
+            if (!nw || nw.length < 6 || nw.length > 64) return showErr("新密码需为 6-64 位");
+            if (nw === cur) return showErr("新密码不能与当前密码相同");
+            if (nw !== cf) return showErr("两次输入的新密码不一致");
+            showErr("");
+            submitBtn.disabled = true;
+            submitBtn.textContent = "提交中…";
+            try {
+                const r = await fetch("/api/change-password", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    credentials: "include",
+                    body: JSON.stringify({ currentPassword: cur, newPassword: nw }),
+                });
+                const data = await r.json().catch(() => ({}));
+                if (!r.ok || !data.success) {
+                    showErr(data.message || "修改失败，请稍后重试");
+                    return;
+                }
+                close();
+                showNotification("密码修改成功，下次登录请使用新密码", "success", dom);
+            } catch (e) {
+                showErr("网络异常，请稍后重试");
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.textContent = "确认修改";
+            }
+        };
+        submitBtn.addEventListener("click", submit);
+        pwdModal.querySelectorAll("input").forEach((el) => {
+            el.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+        });
+        return pwdModal;
+    };
+    const openChangePasswordDialog = () => {
+        ensurePwdModal();
+        pwdModal.querySelector("#accountPwdUser").textContent = currentUsername || "";
+        ["#accountPwdCurrent", "#accountPwdNew", "#accountPwdConfirm"].forEach((sel) => {
+            const el = pwdModal.querySelector(sel);
+            if (el) el.value = "";
+        });
+        const err = pwdModal.querySelector("#accountPwdError");
+        err.hidden = true;
+        err.textContent = "";
+        pwdModal.classList.add("show");
+        pwdModal.setAttribute("aria-hidden", "false");
+        setTimeout(() => {
+            const el = pwdModal.querySelector("#accountPwdCurrent");
+            if (el) el.focus();
+        }, 120);
+    };
+
     fetch("/api/me", { credentials: "include" })
         .then((r) => r.json())
         .then((info) => {
             if (info && info.logged) {
                 loggedIn = true;
-                if (nameEl) nameEl.textContent = info.username;
-                btn.title = `${info.username} · 点击退出登录`;
+                currentUsername = info.username || "";
+                if (nameEl) nameEl.textContent = currentUsername;
+                if (btn) btn.title = `${currentUsername} · 点击打开账号菜单`;
+            } else if (info && info.guest) {
+                isGuest = true;
+                if (nameEl) nameEl.textContent = "游客";
+                if (btn) btn.title = "游客模式 · 登录后可保存歌单与收藏";
             } else {
                 if (nameEl) nameEl.textContent = "登录";
-                btn.title = "登录 / 注册，拥有独立歌单与记录";
+                if (btn) btn.title = "登录 / 注册，拥有独立歌单与记录";
             }
+            paintAccountPop();
         })
         .catch(() => {});
 
-    btn.addEventListener("click", async () => {
-        if (!loggedIn) {
-            window.location.href = "/login";
-            return;
-        }
-        if (!confirm("退出当前账号？\n退出后浏览器回到游客空间，你的云端数据不受影响。")) return;
-        try {
-            await fetch("/api/logout", { method: "POST", credentials: "include" });
-        } catch { /* ignore */ }
-        try { localStorage.clear(); } catch { /* ignore */ }
-        window.location.href = "/login";
-    });
+    if (btn) {
+        btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (accountPop && !accountPop.hidden) {
+                closeAccountPop();
+                return;
+            }
+            openAccountPop(btn, "desktop");
+        });
+    }
+    if (mobileBtn) {
+        mobileBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (accountPop && !accountPop.hidden) {
+                closeAccountPop();
+                return;
+            }
+            openAccountPop(mobileBtn, "mobile");
+        });
+    }
 }
 
 // 应用启动引导

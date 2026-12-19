@@ -181,14 +181,22 @@ export function updatePlaylistHighlight(state, dom) {
         const currentId = state.currentSong?.id ? String(state.currentSong.id) : null;
         const currentName = state.currentSong?.name || null;
 
-        // 优先根据唯一特征（Key / ID / 歌名）在播放列表中匹配出唯一目标索引
-        const matchedIndex = state.playlistSongs.findIndex((song) => {
-            const k = getSongKey(song);
-            if (currentKey && k && k === currentKey) return true;
-            if (currentId && song?.id && String(song.id) === currentId) return true;
-            if (currentName && song?.name && song.name === currentName) return true;
-            return false;
-        });
+        // 第一优先级：Key / ID 精确匹配（同名不同版本的歌不会互相串位）
+        let matchedIndex = -1;
+        if (currentKey) {
+            matchedIndex = state.playlistSongs.findIndex((song) => getSongKey(song) === currentKey);
+        }
+        if (matchedIndex < 0 && currentId) {
+            matchedIndex = state.playlistSongs.findIndex((song) => song?.id && String(song.id) === currentId);
+        }
+        // 兜底：仅当列表里只有唯一一首同名歌曲时才按歌名匹配
+        if (matchedIndex < 0 && currentName) {
+            const nameHits = [];
+            state.playlistSongs.forEach((song, i) => {
+                if (song?.name === currentName) nameHits.push(i);
+            });
+            if (nameHits.length === 1) matchedIndex = nameHits[0];
+        }
 
         if (matchedIndex >= 0) {
             targetIndex = matchedIndex;
@@ -207,27 +215,12 @@ export function updatePlaylistHighlight(state, dom) {
     });
 }
 
-export function renderPlaylist(state, dom, callbacks = {}) {
-    if (!dom.playlistItems) return;
-
-    if (!Array.isArray(state.playlistSongs) || state.playlistSongs.length === 0) {
-        if (dom.playlist) dom.playlist.classList.add("empty");
-        dom.playlistItems.innerHTML = "";
-        if (typeof callbacks.savePlayerState === "function") callbacks.savePlayerState();
-        if (typeof callbacks.updateFavoriteIcons === "function") callbacks.updateFavoriteIcons();
-        updatePlaylistHighlight(state, dom);
-        if (typeof callbacks.updateMobileClearPlaylistVisibility === "function") callbacks.updateMobileClearPlaylistVisibility();
-        updatePlaylistActionStates(state, dom);
-        return;
-    }
-
-    if (dom.playlist) dom.playlist.classList.remove("empty");
-    const playlistHtml = state.playlistSongs.map((song, index) => {
-        const artistValue = Array.isArray(song.artist)
-            ? song.artist.join(", ")
-            : (song.artist || "未知艺术家");
-        const songKey = getSongKey(song) || `playlist-${index}`;
-        return `
+function playlistItemHtml(song, index) {
+    const artistValue = Array.isArray(song.artist)
+        ? song.artist.join(", ")
+        : (song.artist || "未知艺术家");
+    const songKey = getSongKey(song) || `playlist-${index}`;
+    return `
         <div class="playlist-item" data-index="${index}" role="button" tabindex="0" aria-label="播放 ${song.name}" data-favorite-key="${songKey}">
             ${songCoverHtml(song)}
             <div class="playlist-item-info">
@@ -247,10 +240,47 @@ export function renderPlaylist(state, dom, callbacks = {}) {
                 </button>
             </div>
         </div>`;
-    }).join("");
+}
+
+export function renderPlaylist(state, dom, callbacks = {}) {
+    if (!dom.playlistItems) return;
+
+    if (!Array.isArray(state.playlistSongs) || state.playlistSongs.length === 0) {
+        if (dom.playlist) dom.playlist.classList.add("empty");
+        dom.playlistItems.innerHTML = "";
+        if (typeof callbacks.savePlayerState === "function") callbacks.savePlayerState();
+        if (typeof callbacks.updateFavoriteIcons === "function") callbacks.updateFavoriteIcons();
+        updatePlaylistHighlight(state, dom);
+        if (typeof callbacks.updateMobileClearPlaylistVisibility === "function") callbacks.updateMobileClearPlaylistVisibility();
+        updatePlaylistActionStates(state, dom);
+        return;
+    }
+
+    if (dom.playlist) dom.playlist.classList.remove("empty");
+    const playlistHtml = state.playlistSongs.map((song, index) => playlistItemHtml(song, index)).join("");
 
     dom.playlistItems.innerHTML = playlistHtml;
     requestSongCovers(state.playlistSongs);
+    if (typeof callbacks.savePlayerState === "function") callbacks.savePlayerState();
+    if (typeof callbacks.updateFavoriteIcons === "function") callbacks.updateFavoriteIcons();
+    updatePlaylistHighlight(state, dom);
+    if (typeof callbacks.updateMobileClearPlaylistVisibility === "function") callbacks.updateMobileClearPlaylistVisibility();
+    updatePlaylistActionStates(state, dom);
+}
+
+/** 增量追加一首歌到播放列表末尾：避免整表 innerHTML 重建导致的列表闪烁与图片重载卡顿 */
+export function appendPlaylistSong(state, dom, callbacks, song, index) {
+    if (!dom.playlistItems) return;
+    const list = Array.isArray(state.playlistSongs) ? state.playlistSongs : [];
+    const expectedPrevCount = list.length - 1;
+    // 只有当前 DOM 正好等于"追加前列表"时才走增量，否则退回完整渲染保证一致
+    if (index !== expectedPrevCount || dom.playlistItems.children.length !== expectedPrevCount) {
+        renderPlaylist(state, dom, callbacks);
+        return;
+    }
+    if (dom.playlist) dom.playlist.classList.remove("empty");
+    dom.playlistItems.insertAdjacentHTML("beforeend", playlistItemHtml(song, index));
+    requestSongCovers([song]);
     if (typeof callbacks.savePlayerState === "function") callbacks.savePlayerState();
     if (typeof callbacks.updateFavoriteIcons === "function") callbacks.updateFavoriteIcons();
     updatePlaylistHighlight(state, dom);

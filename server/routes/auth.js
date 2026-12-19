@@ -66,9 +66,11 @@ module.exports = function createAuthMiddleware(password) {
       }
     }
 
-    // 3. 未设 PASSWORD → 开放模式，游客（共享数据空间）
-    if (typeof password !== 'string') {
-      req.user = { id: 0, username: '游客' };
+    // 3. 游客模式：显式开启 ALLOW_GUEST=1 且已通过 /guest 入口进入（携带游客 cookie）
+    //    每个游客按随机 gid 隔离数据空间（uguest_xxx:），互不影响
+    if (typeof password !== 'string' && process.env.ALLOW_GUEST === '1' && req.cookies && req.cookies.rf_guest === '1') {
+      const gid = req.cookies.rf_gid && /^[a-f0-9]{16,32}$/.test(req.cookies.rf_gid) ? req.cookies.rf_gid : 'shared';
+      req.user = { id: `guest_${gid}`, username: '游客' };
       return next();
     }
 

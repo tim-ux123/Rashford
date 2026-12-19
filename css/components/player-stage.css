@@ -13,8 +13,8 @@
 .cover-area {
     grid-area: cover;
     background: var(--component-bg);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     border-radius: 20px;
     padding: 24px 20px;
     border: 1px solid var(--apple-glass-border);
@@ -260,8 +260,8 @@ body.is-playing .audio-visualizer span:nth-child(4) { animation-duration: 1.15s;
 /* ─── 播放列表和歌词通用晶体面板 (破除死白) ────────────────────── */
 .playlist, .lyrics {
     background: var(--component-bg) !important;
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     border-radius: 20px !important;
     padding: 16px;
     border: 1px solid var(--apple-glass-border) !important;

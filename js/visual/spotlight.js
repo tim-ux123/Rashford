@@ -9,21 +9,26 @@ export function initSpotlightEffect() {
     }
 
     let ticking = false;
+    let lastEvent = null;
     window.addEventListener("mousemove", (e) => {
-        if (!ticking) {
-            window.requestAnimationFrame(() => {
-                const elements = document.querySelectorAll(".spotlight-card, .container");
-                elements.forEach((el) => {
-                    const rect = el.getBoundingClientRect();
-                    const x = e.clientX - rect.left;
-                    const y = e.clientY - rect.top;
-                    el.style.setProperty("--mouse-x", `${x}px`);
-                    el.style.setProperty("--mouse-y", `${y}px`);
-                });
-                ticking = false;
-            });
-            ticking = true;
-        }
+        lastEvent = e;
+        if (ticking) return;
+        ticking = true;
+        window.requestAnimationFrame(() => {
+            ticking = false;
+            const evt = lastEvent;
+            lastEvent = null;
+            if (!evt) return;
+            // 只更新鼠标真正悬停的聚光灯卡片：不再每帧对所有卡片（及整页容器）做布局测量和样式写入
+            const cards = document.querySelectorAll(".spotlight-card");
+            for (let i = 0; i < cards.length; i++) {
+                const el = cards[i];
+                if (!el.matches(":hover")) continue;
+                const rect = el.getBoundingClientRect();
+                el.style.setProperty("--mouse-x", `${evt.clientX - rect.left}px`);
+                el.style.setProperty("--mouse-y", `${evt.clientY - rect.top}px`);
+            }
+        });
     }, { passive: true });
 }
 

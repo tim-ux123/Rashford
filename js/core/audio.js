@@ -18,23 +18,33 @@ export const playModeTexts = {
 const audioUrlMemoryCache = new Map();
 const AUDIO_URL_CACHE_TTL = 15 * 60 * 1000;
 
-// 跨源兜底：当前音源解析不出直链时（如 bilibili 的 BV 号），按歌名+歌手在其他音源找同名可播歌曲
-const FALLBACK_SOURCES = ["netease", "kuwo", "joox"];
+// 跨源兜底：当前音源解析不出直链时（如网易云 VIP、bilibili 的 BV 号），按歌名+歌手在其他音源找同名可播歌曲
+const FALLBACK_SOURCES = ["bilibili", "kuwo", "netease"];
 
-async function findPlayableFallback(song) {
+async function findPlayableFallback(song, quality = "320") {
     const norm = (s) => String(s || "").toLowerCase().replace(/[\s()（）\[\]【】·、,，.。'"~\-—]/g, "");
-    const artistText = Array.isArray(song.artist) ? song.artist.join("") : (song.artist || "");
+    const artistText = Array.isArray(song.artist) ? song.artist.join(" ") : (song.artist || "");
     const target = norm(song.name);
     if (!target) return null;
+    const BAD_RE = /伴奏|ktv|片段|铃声|翻唱|cover|原唱|改编|dj|remix|现场|live|演唱会|纯音乐|烟嗓|女声|男声/i;
     for (const source of FALLBACK_SOURCES) {
         if (source === song.source) continue;
         try {
-            const results = await API.search(`${song.name || ""} ${artistText}`.trim(), source, 5, 1);
-            const hit = Array.isArray(results) ? results.find((r) => {
+            const results = await API.search(`${song.name || ""} ${artistText}`.trim(), source, 6, 1);
+            if (!Array.isArray(results)) continue;
+            const hits = results.filter((r) => {
                 const rn = norm(r.name);
-                return rn && (rn.includes(target) || target.includes(rn));
-            }) : null;
-            if (hit) return hit;
+                if (!rn || !(rn.includes(target) || target.includes(rn))) return false;
+                const artistJoined = Array.isArray(r.artist) ? r.artist.join(" ") : (r.artist || "");
+                return !BAD_RE.test(r.name || "") && !BAD_RE.test(artistJoined);
+            });
+            // 逐个候选验证确实能拿到直链，避免换到一个同样播不了的版本
+            for (const hit of hits.slice(0, 3)) {
+                try {
+                    const data = await API.fetchJson(API.getSongUrl(hit, quality));
+                    if (data && data.url) return { song: hit, data };
+                } catch { /* 该候选无直链，试下一首 */ }
+            }
         } catch { /* 该源失败，继续下一个 */ }
     }
     return null;
@@ -352,6 +362,10 @@ export async function playSong(song, options = {}, state, dom, callbacks = {}, d
         // 1. 首选直接走 /stream：relay 服务端解析直链 + 磁盘缓存，切歌无需前置任何 API 请求
         dom.audioPlayer.src = relayAudioUrl;
         dom.audioPlayer.load();
+        if (autoplay && !(startTime > 0)) {
+            // 立即起播：不等 loadedmetadata 再调 play()，浏览器一拿到足够缓冲就出声，切歌更跟手
+            try { dom.audioPlayer.play().catch(() => {}); } catch (_) { /* ignore */ }
+        }
         try {
             await waitForAudioReady(dom.audioPlayer);
             selectedAudioUrl = relayAudioUrl;
@@ -396,23 +410,20 @@ export async function playSong(song, options = {}, state, dom, callbacks = {}, d
 
                 if (!audioData || !audioData.url) {
                     log(`[音频兜底] ${song.source || "netease"} 源直链解析失败，尝试跨源匹配…`);
-                    const fallback = await findPlayableFallback(song);
+                    const fallback = await findPlayableFallback(song, quality);
                     if (fallback) {
-                        const fbData = await API.fetchJson(API.getSongUrl(fallback, quality));
-                        if (fbData && fbData.url) {
-                            audioData = fbData;
-                            song = Object.assign({}, song, {
-                                id: fallback.id,
-                                url_id: fallback.url_id || fallback.id,
-                                source: fallback.source || "netease"
-                            });
-                            // 换源成功：同步当前歌曲状态并重新调度封面/歌词（新源的封面可能不同）
-                            state.currentSong = song;
-                            if (typeof callbacks.scheduleDeferredSongAssets === "function") {
-                                callbacks.scheduleDeferredSongAssets(song, null);
-                            }
-                            log(`[音频兜底] 已换源命中: ${song.source} · ${fallback.name}`);
+                        audioData = fallback.data;
+                        song = Object.assign({}, song, {
+                            id: fallback.song.id,
+                            url_id: fallback.song.url_id || fallback.song.id,
+                            source: fallback.song.source || "netease"
+                        });
+                        // 换源成功：同步当前歌曲状态并重新调度封面/歌词（新源的封面可能不同）
+                        state.currentSong = song;
+                        if (typeof callbacks.scheduleDeferredSongAssets === "function") {
+                            callbacks.scheduleDeferredSongAssets(song, null);
                         }
+                        log(`[音频兜底] 已换源命中: ${song.source} · ${fallback.song.name}`);
                     }
                     if (!audioData || !audioData.url) {
                         throw new Error('无法获取音频播放地址');
@@ -439,6 +450,9 @@ export async function playSong(song, options = {}, state, dom, callbacks = {}, d
             for (const candidateUrl of candidateAudioUrls) {
                 dom.audioPlayer.src = candidateUrl;
                 dom.audioPlayer.load();
+                if (autoplay && !(startTime > 0)) {
+                    try { dom.audioPlayer.play().catch(() => {}); } catch (_) { /* ignore */ }
+                }
 
                 try {
                     await waitForAudioReady(dom.audioPlayer);
@@ -731,6 +745,56 @@ export async function downloadSong(song, quality = "320", dom = null) {
         console.error("下载失败:", error);
         showNotification("下载失败，请稍后重试", "error", dom);
     }
+}
+
+/**
+ * 取回歌曲音频 Blob（批量下载复用）：
+ * 优先走同源 /stream（relay 换源兜底 + 缓存），失败回退直链解析；返回 { blob, ext, filename }
+ */
+export async function fetchSongBlobForDownload(song, quality = "320", signal = undefined) {
+    const qualityCode = quality || "320";
+    const artistText = Array.isArray(song.artist) ? song.artist.join(" / ") : (song.artist || "未知艺术家");
+    const relayBaseUrl = window.SOLARA_RELAY_BASE || location.origin;
+    const streamUrl = `${relayBaseUrl}/stream?id=${encodeURIComponent(song.url_id || song.id)}&source=${encodeURIComponent(song.source || "netease")}&br=${encodeURIComponent(qualityCode)}`;
+
+    let response = null;
+    let sourceHintUrl = "";
+    try {
+        response = await fetch(streamUrl, signal ? { signal } : undefined);
+    } catch (e) {
+        if (e && e.name === "AbortError") throw e;
+        response = null;
+    }
+    if (!response || !response.ok) {
+        const audioData = await API.fetchJson(API.getSongUrl(song, qualityCode));
+        const directUrl = audioData && audioData.url;
+        if (!directUrl) throw new Error("无法获取下载地址");
+        sourceHintUrl = directUrl;
+        response = await fetch(preferHttpsUrl(directUrl) || directUrl, signal ? { signal } : undefined);
+    }
+    if (!response || !response.ok) {
+        throw new Error("下载失败：HTTP " + (response ? response.status : "network"));
+    }
+
+    const blob = await response.blob();
+    if (!blob || blob.size < 1024) throw new Error("下载内容为空");
+
+    const contentType = String(response.headers.get("content-type") || blob.type || "").toLowerCase();
+    let ext = "";
+    const hint = sourceHintUrl || streamUrl;
+    try {
+        const m = new URL(hint, location.href).pathname.match(/\.([a-z0-9]+)$/i);
+        if (m) ext = m[1].toLowerCase();
+    } catch (e) { /* ignore */ }
+    if (contentType.includes("flac")) ext = "flac";
+    else if (contentType.includes("mpeg") || contentType.includes("mp3")) ext = "mp3";
+    else if (contentType.includes("mp4") || contentType.includes("m4a")) ext = "m4a";
+    if (!["mp3", "flac", "m4a", "ape", "wav"].includes(ext)) {
+        ext = qualityCode === "999" ? "flac" : qualityCode === "740" ? "ape" : "mp3";
+    }
+
+    const safeName = `${song.name || "未知歌曲"} - ${artistText}`.replace(/[\\/:*?"<>|]/g, "_").trim().slice(0, 120) || "未知歌曲";
+    return { blob, ext, filename: `${safeName}.${ext}` };
 }
 
 /**

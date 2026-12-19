@@ -1,10 +1,8 @@
 /**
  * Rashford 切歌预热模块
- * 一首歌开始播放后立刻预热"下一首"：歌词/封面填入前端内存缓存，音频经 relay /warm 整曲落盘。
- * 这样切歌时封面淡入、歌词秒出、音频秒开，几乎零等待。
+ * 1) 播放中的歌一开播就预热"下一首"：歌词/封面填入前端内存缓存，音频经 relay /warm 整曲落盘。
+ * 2) 鼠标悬停在某一行歌曲上（120ms 防抖）或手指按下时，提前预热该曲，点击后基本秒开。
  */
-
-let lastWarmKey = "";
 
 function songKey(song) {
     return `${song.source || "netease"}_${song.url_id || song.id}`;
@@ -31,12 +29,20 @@ export function initPrefetch({ state, dom, prefetchCover, prefetchLyrics }) {
     if (!audio) return;
 
     let lastPlayingKey = "";
+    let lastWarmKey = "";
+    const warmedAt = new Map(); // key -> 最近一次预热时间，5 分钟内不重复请求
 
-    const warmSong = (song) => {
+    const warmSong = (song, { force = false } = {}) => {
         if (!song) return;
         const key = songKey(song);
-        if (key === lastWarmKey) return;
+        if (!key) return;
+        const now = Date.now();
+        if (!force) {
+            if (key === lastWarmKey) return;
+            if (warmedAt.has(key) && now - warmedAt.get(key) < 5 * 60 * 1000) return;
+        }
         lastWarmKey = key;
+        warmedAt.set(key, now);
         try {
             if (typeof prefetchLyrics === "function") prefetchLyrics(song);
             if (typeof prefetchCover === "function") prefetchCover(song);
@@ -72,4 +78,40 @@ export function initPrefetch({ state, dom, prefetchCover, prefetchLyrics }) {
             warmNext();
         }
     });
+
+    // 悬停/按压预热：鼠标在歌曲行上停留 120ms 或手指刚按下时立刻开始解析并缓存
+    const bindHoverWarm = (container, resolveSong) => {
+        if (!container || typeof container.addEventListener !== "function") return;
+        let hoverTimer = null;
+        let hoverKey = "";
+        const pickSong = (e) => {
+            const target = e.target;
+            if (!target || typeof target.closest !== "function") return null;
+            const row = target.closest(".playlist-item, .search-result-item, .fav-wall-card");
+            if (!row) return null;
+            const idx = Number(row.getAttribute("data-index"));
+            if (!Number.isFinite(idx) || idx < 0) return null;
+            return resolveSong(idx);
+        };
+        container.addEventListener("pointerover", (e) => {
+            if (e.pointerType === "touch") return;
+            const song = pickSong(e);
+            if (!song) return;
+            const key = songKey(song);
+            if (!key || key === hoverKey) return;
+            hoverKey = key;
+            if (hoverTimer) clearTimeout(hoverTimer);
+            hoverTimer = setTimeout(() => {
+                hoverTimer = null;
+                warmSong(song);
+            }, 120);
+        });
+        container.addEventListener("pointerdown", (e) => {
+            const song = pickSong(e);
+            if (song) warmSong(song, { force: true });
+        });
+    };
+    bindHoverWarm(dom.playlistItems, (i) => (state.playlistSongs || [])[i]);
+    bindHoverWarm(dom.favoriteItems, (i) => (state.favoriteSongs || [])[i]);
+    bindHoverWarm(dom.searchResultsList || dom.searchResults, (i) => (state.searchResults || [])[i]);
 }

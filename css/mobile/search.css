@@ -1107,3 +1107,181 @@ body.mobile-view.dark-mode .mobile-search-handle:hover::after,
 body.mobile-view.dark-mode .mobile-search-handle:active::after {
     background: rgba(255, 255, 255, 0.6);
 }
+
+/* ─── 独立搜索页移动端适配：返回用右上角 X，迷你播放条贴底 ─────────────── */
+body.mobile-view #searchPageBackBtn {
+    display: none;
+}
+
+body.mobile-view .search-header-left {
+    flex: 1;
+    min-width: 0;
+}
+
+body.mobile-view .search-mini-player {
+    margin: 6px -16px 0;
+    padding: 8px 16px calc(env(safe-area-inset-bottom, 8px) + 8px);
+    border-radius: 0;
+}
+
+body.mobile-view .search-mini-player.has-song {
+    display: flex;
+}
+
+body.mobile-view .search-landing {
+    padding: 4px 2px 8px;
+}
+
+/* ─── 独立搜索页 · 移动端全屏修正 + 重排（覆盖桌面搜索页规则）──────────────── */
+body.mobile-view .container.search-mode .search-area,
+body.mobile-view .container.search-mode .search-area.spotlight-card {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100dvh !important;
+    min-height: 100dvh !important;
+    max-height: none !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: #f2f2f7 !important;
+    padding: calc(env(safe-area-inset-top, 0px) + 10px) 14px 0 !important;
+    gap: 10px !important;
+    justify-content: flex-start !important;
+    overflow: visible !important;
+}
+
+body.mobile-view.dark-mode .container.search-mode .search-area,
+body.mobile-view.dark-mode .container.search-mode .search-area.spotlight-card {
+    background: #000000 !important;
+}
+
+body.mobile-view .container.search-mode .search-header {
+    padding: 0 2px 2px !important;
+}
+
+body.mobile-view .container.search-mode .search-title {
+    font-size: 1.3rem !important;
+}
+
+body.mobile-view .container.search-mode .search-subtitle {
+    display: none !important;
+}
+
+body.mobile-view .container.search-mode .search-controls-wrapper {
+    margin-bottom: 0 !important;
+    gap: 8px !important;
+}
+
+body.mobile-view .container.search-mode .search-bar-unified {
+    height: 46px !important;
+    border-radius: 14px !important;
+    gap: 6px !important;
+    padding: 0 8px 0 12px !important;
+}
+
+body.mobile-view .container.search-mode .search-input {
+    font-size: 16px !important;
+}
+
+/* 移动端搜索页：来源选择下拉不被裁切 */
+body.mobile-view .container.search-mode .source-menu {
+    z-index: 600;
+}
+
+body.mobile-view .container.search-mode .search-results {
+    margin: 4px 0 0 !important;
+    padding: 6px 0 14px !important;
+    width: 100% !important;
+    flex: 1 1 auto !important;
+}
+
+body.mobile-view .container.search-mode .search-landing {
+    gap: 16px;
+    padding: 4px 0 10px;
+}
+
+body.mobile-view .container.search-mode .search-landing-section-title {
+    font-size: 0.82rem;
+    margin-bottom: 8px;
+}
+
+body.mobile-view .container.search-mode .search-landing-chips {
+    gap: 7px;
+}
+
+body.mobile-view .container.search-mode .search-landing-chip {
+    padding: 6px 11px;
+    font-size: 0.82rem;
+}
+
+/* 迷你播放条：贴屏幕底 + 安全区 + 进度线 */
+body.mobile-view .container.search-mode .search-mini-player {
+    margin: 6px -14px 0 !important;
+    padding: 9px 14px calc(env(safe-area-inset-bottom, 0px) + 11px) !important;
+    border-radius: 0 !important;
+    border-left: none !important;
+    border-right: none !important;
+    border-bottom: none !important;
+    background: rgba(255, 255, 255, 0.92) !important;
+    backdrop-filter: blur(18px) !important;
+    -webkit-backdrop-filter: blur(18px) !important;
+}
+
+body.mobile-view.dark-mode .container.search-mode .search-mini-player {
+    background: rgba(18, 18, 20, 0.94) !important;
+}
+
+body.mobile-view .container.search-mode .mobile-search-handle {
+    display: none !important;
+}
+
+/* ─── 拖选悬浮操作条 · 移动端适配 ─────────────────────────────────────── */
+body.mobile-view .container.search-mode .search-selection-bar {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: 12px;
+    margin-bottom: 8px;
+}
+
+body.mobile-view .container.search-mode .ssb-count {
+    width: 100%;
+    font-size: 0.84rem;
+}
+
+body.mobile-view .container.search-mode .ssb-actions {
+    width: 100%;
+    justify-content: stretch;
+    gap: 6px;
+}
+
+body.mobile-view .container.search-mode .ssb-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 36px;
+    padding: 0 6px;
+    font-size: 0.78rem;
+}
+
+body.mobile-view .container.search-mode .search-results-list.is-drag-selecting {
+    touch-action: none;
+}
+
+/* 独立搜索页移动端：已有顶部悬浮批量操作条，隐藏旧的「导入已选」工具条避免重复与布局跳动 */
+body.mobile-view .container.search-mode .search-results-toolbar,
+body.mobile-view .container.search-mode .search-results-toolbar.has-selected {
+    display: none !important;
+}
+
+/* 移动端：操作条五个按钮自动换行，避免挤成一行 */
+body.mobile-view .container.search-mode .ssb-actions {
+    flex-wrap: wrap;
+}
+
+body.mobile-view .container.search-mode .ssb-btn {
+    flex: 1 1 calc(33.333% - 6px);
+}

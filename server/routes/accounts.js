@@ -145,17 +145,59 @@ module.exports = function createAccountsRouter(legacyPassword) {
 
   // 退出
   router.post('/logout', (req, res) => {
-    res.setHeader('Set-Cookie', 'session=; Max-Age=0; Path=/; SameSite=Lax');
+    res.setHeader('Set-Cookie', [
+      'session=; Max-Age=0; Path=/; SameSite=Lax',
+      'rf_guest=; Max-Age=0; Path=/; SameSite=Lax',
+      'rf_gid=; Max-Age=0; Path=/; SameSite=Lax',
+    ]);
     res.json({ success: true });
   });
 
   // 当前用户
   router.get('/me', (req, res) => {
     const userId = verifySessionToken(req.cookies && req.cookies.session);
-    if (!userId) return res.json({ logged: false });
+    if (!userId) {
+      const guest = process.env.ALLOW_GUEST === '1' && req.cookies && req.cookies.rf_guest === '1';
+      return res.json({ logged: false, guest });
+    }
     const user = db.findUserById(userId);
-    if (!user) return res.json({ logged: false });
+    if (!user) {
+      const guest = process.env.ALLOW_GUEST === '1' && req.cookies && req.cookies.rf_guest === '1';
+      return res.json({ logged: false, guest });
+    }
     res.json({ logged: true, username: user.username, id: user.id });
+  });
+
+  // 修改密码（需已登录，校验当前密码）
+  router.post('/change-password', (req, res) => {
+    const userId = verifySessionToken(req.cookies && req.cookies.session);
+    if (!userId) return res.status(401).json({ success: false, message: '请先登录' });
+    const basic = db.findUserById(userId);
+    if (!basic) return res.status(401).json({ success: false, message: '账号不存在' });
+    const full = db.findUser(basic.username);
+    if (!full) return res.status(401).json({ success: false, message: '账号不存在' });
+
+    const { currentPassword, newPassword } = req.body || {};
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ success: false, message: '请填写当前密码和新密码' });
+    }
+    if (!validPassword(newPassword)) {
+      return res.status(400).json({ success: false, message: '新密码需为 6-64 位' });
+    }
+    if (currentPassword === newPassword) {
+      return res.status(400).json({ success: false, message: '新密码不能与当前密码相同' });
+    }
+    const check = hashPassword(currentPassword, full.salt);
+    const a = Buffer.from(check);
+    const b = Buffer.from(full.pass_hash);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(401).json({ success: false, message: '当前密码不正确' });
+    }
+    const newSalt = crypto.randomBytes(16).toString('hex');
+    db.updateUserPassword(userId, hashPassword(newPassword, newSalt), newSalt);
+    setSessionCookie(res, req, userId); // 保持当前登录状态
+    console.log(`[accounts] 用户修改密码: ${full.username} (id=${userId})`);
+    res.json({ success: true, message: '密码修改成功' });
   });
 
   return router;

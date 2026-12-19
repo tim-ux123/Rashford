@@ -7,10 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/favicon.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <!-- 核心：直接复用主站设计系统 Tokens 与主题材质规范 -->
+  <!-- 核心：直接复用主站设计系统 Tokens 与主题材质规范（中文使用系统字体栈，无外链阻塞） -->
   <link rel="stylesheet" href="css/style.css">
   <script src="js/i18n.js"></script>
 
@@ -804,6 +801,12 @@
           </div>
         </button>
       </form>
+
+      <!-- 游客模式入口（无需注册先体验，数据保存在独立临时空间） -->
+      <a href="/guest" id="guest-entry" style="display:flex;align-items:center;justify-content:center;gap:6px;height:46px;border-radius:14px;border:1px dashed var(--border-color);background:var(--component-bg);color:var(--text-secondary-color);font-size:0.86rem;font-weight:600;text-decoration:none;transition:all .2s ease;margin-top:-10px;">
+        <span>先以游客身份体验</span>
+        <span style="opacity:.7;">→</span>
+      </a>
 
       <!-- 底部安全状态胶囊 -->
       <footer class="login-footer" aria-live="polite">

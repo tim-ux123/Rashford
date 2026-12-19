@@ -111,7 +111,7 @@ const _delete = {
  * @returns {Record<string, string|null>}
  */
 function scope(key, userId) {
-  return userId > 0 ? `u${userId}:${key}` : key;
+  return userId ? `u${userId}:${key}` : key;
 }
 
 function getMany(keys, userId = 0) {
@@ -121,6 +121,7 @@ function getMany(keys, userId = 0) {
   const grouped = { playback_store: [], favorites_store: [] };
   keys.forEach(key => grouped[getTableForKey(key)].push(scope(key, userId)));
 
+  const prefix = userId ? `u${userId}:` : '';
   for (const [table, tableKeys] of Object.entries(grouped)) {
     if (tableKeys.length === 0) continue;
     const placeholders = tableKeys.map(() => '?').join(',');
@@ -128,7 +129,7 @@ function getMany(keys, userId = 0) {
       `SELECT key, value FROM ${table} WHERE key IN (${placeholders})`
     ).all(...tableKeys);
     rows.forEach(row => {
-      const bare = userId > 0 ? row.key.replace(/^u\d+:/, '') : row.key;
+      const bare = prefix && row.key.startsWith(prefix) ? row.key.slice(prefix.length) : row.key;
       data[bare] = row.value;
     });
   }
@@ -142,7 +143,8 @@ function getMany(keys, userId = 0) {
  */
 function getAll(userId = 0) {
   const data = {};
-  const like = userId > 0 ? `u${userId}:%` : null;
+  const prefix = userId ? `u${userId}:` : null;
+  const like = prefix ? `${prefix}%` : null;
   const sql = (table) => like
     ? `SELECT key, value FROM ${table} WHERE key LIKE ?`
     : `SELECT key, value FROM ${table} WHERE key NOT LIKE 'u%:%'`;
@@ -152,7 +154,7 @@ function getAll(userId = 0) {
     ...db.prepare(sql('favorites_store')).all(...params),
   ];
   rows.forEach(row => {
-    const bare = like ? row.key.replace(/^u\d+:/, '') : row.key;
+    const bare = prefix && row.key.startsWith(prefix) ? row.key.slice(prefix.length) : row.key;
     data[bare] = row.value;
   });
   return data;
@@ -227,4 +229,9 @@ function countUsers() {
   return db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
 }
 
-module.exports = { getMany, getAll, setMany, deleteMany, createUser, findUser, findUserById, countUsers };
+function updateUserPassword(userId, passHash, salt) {
+  const info = db.prepare('UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?').run(passHash, salt, userId);
+  return info.changes > 0;
+}
+
+module.exports = { getMany, getAll, setMany, deleteMany, createUser, findUser, findUserById, countUsers, updateUserPassword };

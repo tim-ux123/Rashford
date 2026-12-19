@@ -2104,3 +2104,167 @@ body.mobile-view .fav-wall {
 body.mobile-view .fav-sort-select {
     max-width: 96px;
 }
+
+/* ─── 账号菜单（修改密码 / 切换账号 / 退出） ─────────────────────────── */
+.mobile-account-pop.account-pop {
+    min-width: 214px;
+}
+
+.account-pop-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.account-pop-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    padding: 9px 10px;
+    border-radius: 10px;
+    border: none;
+    background: transparent;
+    color: var(--text-color, #333);
+    font-size: 0.84rem;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.16s ease;
+}
+
+.account-pop-item:hover {
+    background: color-mix(in srgb, var(--text-color, #888) 8%, transparent);
+}
+
+.account-pop-item:active {
+    background: color-mix(in srgb, var(--text-color, #888) 14%, transparent);
+}
+
+.account-pop-item i {
+    width: 16px;
+    text-align: center;
+    font-size: 0.8rem;
+    color: var(--text-secondary-color, #888);
+}
+
+/* ─── 修改密码弹窗 ─────────────────────────────────────────────────────── */
+.account-pwd-content {
+    width: min(380px, 92%);
+    padding: 22px;
+    border-radius: 20px;
+    background: rgba(255, 255, 255, 0.95);
+    backdrop-filter: blur(30px);
+    -webkit-backdrop-filter: blur(30px);
+    border: 1px solid var(--apple-glass-border, rgba(255, 255, 255, 0.4));
+    box-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);
+    transform: scale(0.94) translateY(10px);
+    transition: transform 0.3s var(--spring-snappy, ease);
+    box-sizing: border-box;
+}
+
+.dark-mode .account-pwd-content {
+    background: rgba(30, 34, 42, 0.95);
+    border-color: rgba(255, 255, 255, 0.12);
+}
+
+.modal-overlay.show .account-pwd-content {
+    transform: scale(1) translateY(0);
+}
+
+.account-pwd-title {
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--text-color, #222);
+    margin-bottom: 4px;
+}
+
+.account-pwd-sub {
+    font-size: 0.8rem;
+    color: var(--text-secondary-color, #888);
+    margin-bottom: 14px;
+}
+
+.account-pwd-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.account-pwd-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-secondary-color, #888);
+    margin: 0;
+}
+
+.account-pwd-field input {
+    height: 40px;
+    padding: 0 12px;
+    border-radius: 12px;
+    border: 1px solid var(--apple-glass-border, rgba(120, 120, 140, 0.3));
+    background: color-mix(in srgb, var(--text-color, #888) 5%, transparent);
+    color: var(--text-color, #333);
+    font-size: 0.9rem;
+    font-family: inherit;
+    outline: none;
+    transition: border-color 0.18s ease;
+    box-sizing: border-box;
+}
+
+.account-pwd-field input:focus {
+    border-color: var(--palette-accent, #a78bfa);
+}
+
+.account-pwd-error {
+    font-size: 0.78rem;
+    color: #ff3b30;
+    font-weight: 600;
+    margin-top: 2px;
+}
+
+.account-pwd-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 18px;
+}
+
+.account-pwd-btn {
+    height: 36px;
+    padding: 0 16px;
+    border-radius: 999px;
+    border: 1px solid var(--apple-glass-border, rgba(120, 120, 140, 0.3));
+    background: var(--component-bg, rgba(255, 255, 255, 0.6));
+    color: var(--text-color, #333);
+    font-size: 0.84rem;
+    font-weight: 700;
+    font-family: inherit;
+    cursor: pointer;
+    transition: all 0.18s ease;
+}
+
+.account-pwd-btn:hover {
+    border-color: var(--palette-accent, #a78bfa);
+    color: var(--palette-accent, #a78bfa);
+}
+
+.account-pwd-btn.primary {
+    background: var(--palette-accent, #a78bfa);
+    border-color: var(--palette-accent, #a78bfa);
+    color: #fff;
+}
+
+.account-pwd-btn.primary:hover {
+    filter: brightness(1.06);
+    color: #fff;
+}
+
+.account-pwd-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+}

@@ -16,4 +16,9 @@ relay/node_modules/
 relay/chrome-profile/
 relay/chrome-profile-*/
 relay/audio-cache/
+relay/fallback-map.json
+
+# Runtime logs & local deployment scripts (contain machine-specific paths)
+logs/
+scripts/
 

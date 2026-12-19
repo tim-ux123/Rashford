@@ -18,8 +18,62 @@
 const http = require('node:http');
 const path = require('node:path');
 const fs = require('node:fs');
+const dns = require('node:dns');
 const { Readable } = require('node:stream');
 const puppeteer = require('puppeteer-core');
+
+/* ---------- DNS 缓存：系统 DNS 慢时（实测 1s+/次）避免每次新建连接都重新解析 ---------- */
+(function patchDnsCache() {
+  const origLookup = dns.lookup;
+  const cache = new Map(); // hostname|family -> { addrs, expire }
+  const TTL_MS = 5 * 60 * 1000;
+  dns.lookup = function patchedLookup(hostname, options, callback) {
+    let opts = options;
+    let cb = callback;
+    if (typeof opts === 'function') { cb = opts; opts = {}; }
+    if (typeof cb !== 'function') return origLookup.call(dns, hostname, opts, cb);
+    const o = typeof opts === 'number' ? { family: opts } : (opts || {});
+    const family = o.family || 0;
+    const key = `${hostname}|${family}`;
+    const hit = cache.get(key);
+    if (hit && hit.expire > Date.now()) {
+      if (o.all) process.nextTick(cb, null, hit.addrs);
+      else process.nextTick(cb, null, hit.addrs[0].address, hit.addrs[0].family);
+      return;
+    }
+    if (o.hints) return origLookup.call(dns, hostname, opts, cb);
+    const queryOpts = { ...(typeof opts === 'object' ? opts : {}), all: true };
+    if (opts && typeof opts === 'number') queryOpts.family = opts;
+    return origLookup.call(dns, hostname, queryOpts, (err, addrs) => {
+      if (err) return cb(err);
+      const list = addrs || [];
+      if (!list.length) return cb(new Error('DNS returned no address'));
+      cache.set(key, { addrs: list, expire: Date.now() + TTL_MS });
+      if (o.all) return cb(null, list);
+      return cb(null, list[0].address, list[0].family);
+    });
+  };
+})();
+
+/* 跨源兜底映射持久化：记住 歌源:id → 已命中的 B 站视频(cid)/酷我 rid，下次解析免搜索 */
+const FALLBACK_MAP_FILE = path.join(__dirname, 'fallback-map.json');
+let fallbackMap = {};
+try {
+  fallbackMap = JSON.parse(fs.readFileSync(FALLBACK_MAP_FILE, 'utf8')) || {};
+} catch { fallbackMap = {}; }
+let fallbackMapSaveTimer = null;
+function saveFallbackMapSoon() {
+  if (fallbackMapSaveTimer) return;
+  fallbackMapSaveTimer = setTimeout(() => {
+    fallbackMapSaveTimer = null;
+    try { fs.writeFileSync(FALLBACK_MAP_FILE, JSON.stringify(fallbackMap)); } catch { /* ignore */ }
+  }, 1500);
+}
+function rememberFallback(mapKey, value) {
+  fallbackMap[mapKey] = { ...value, ts: Date.now() };
+  saveFallbackMapSoon();
+}
+const biliCidCache = new Map(); // bvid -> cid（cid 对同一视频永久有效）
 
 const PORT = parseInt(process.env.PORT || '8788', 10);
 // 官方主节点 + 国内/香港备用节点，逗号分隔，可用 API_BASE_URL 覆盖
@@ -49,6 +103,7 @@ let browser = null;
 let page = null;
 let ready = false;
 let warming = null;
+let gdstudioDownUntil = 0; // gdstudio 全部节点不可用时的熔断截止时间戳，期间请求快速失败不再挂起
 
 const cache = new Map(); // key -> { time, status, body }
 const TTL_API = 5 * 60 * 1000;
@@ -130,14 +185,34 @@ async function browserFetchText(p, url) {
   return Promise.race([call, timer]);
 }
 
+/* gdstudio 节点健康快检：任一节点给出 HTTP 响应（含 CF 挑战 403）即视为可达；
+   若全部 52x / DNS 失败（源站宕机），说明浏览器中转已不可用，熔断后不再空等 */
+async function gdstudioReachable() {
+  const checks = await Promise.all(API_BASES.map(async (base) => {
+    try {
+      const r = await fetch(`${base}?types=search&source=netease&name=test&count=1&pages=1`, {
+        headers: { 'User-Agent': UA },
+        signal: AbortSignal.timeout(4000),
+      });
+      return ![521, 522, 523, 530].includes(r.status);
+    } catch { return false; }
+  }));
+  return checks.some(Boolean);
+}
+
 /* 过盾探测：从当前节点开始逐个试；成功后把页面导航到 API 源，
    让后续 fetch 变成同源请求（cf_clearance 等同站 Cookie 才会被携带，避免间歇 403） */
 async function warmUp() {
   if (ready) return true;
   if (warming) return warming;
   warming = (async () => {
+    if (!(await gdstudioReachable())) {
+      gdstudioDownUntil = Date.now() + 60 * 1000;
+      console.log('[relay] gdstudio 节点全部不可用（源站宕机），暂停浏览器中转 60s');
+      return false;
+    }
     const p = await ensureBrowser();
-    for (let round = 0; round < 10; round++) {
+    for (let round = 0; round < 4; round++) {
       for (let i = 0; i < API_BASES.length; i++) {
         const idx = (activeBase + i) % API_BASES.length;
         const probe = `${API_BASES[idx]}?types=search&source=netease&name=${encodeURIComponent('测试')}&count=1&pages=1&s=${sig()}`;
@@ -167,6 +242,7 @@ async function warmUp() {
       console.log(`[relay] 等待过盾… (第${round + 1}轮)`);
       await new Promise((r) => setTimeout(r, 2000));
     }
+    gdstudioDownUntil = Date.now() + 30 * 1000;
     return false;
   })().finally(() => { warming = null; });
   return warming;
@@ -206,7 +282,15 @@ function markNeteaseBlocked() {
 function setApiCache(normalized, text) {
   const isSearch = normalized.includes('types=search');
   if (isSearch && (String(text).trim() === '[]' || String(text).includes('操作频繁'))) return;
-  cache.set(normalized, { time: Date.now(), body: text, ttl: isSearch ? 15 * 60 * 1000 : TTL_API });
+  if (normalized.includes('types=url')) {
+    // 空直链不缓存，避免上游恢复后仍长时间返回空地址
+    try {
+      const j = JSON.parse(text);
+      if (!j || !(j.url || (j.data && j.data.url))) return;
+    } catch { return; }
+  }
+  const ttl = isSearch ? 15 * 60 * 1000 : (normalized.includes('types=url') ? TTL_URL : TTL_API);
+  cache.set(normalized, { time: Date.now(), body: text, ttl });
 }
 
 function decodeHtmlEntities(s) {
@@ -231,7 +315,7 @@ async function kuwoFastFetch(types, p) {
       if (!name) return null;
       const count = Math.min(Math.max(parseInt(p.get('count') || '20', 10) || 20, 1), 30);
       const pages = Math.max(parseInt(p.get('pages') || '1', 10) || 1, 1);
-      const r = await fetch(`http://search.kuwo.cn/r.s?all=${encodeURIComponent(name)}&ft=music&itemset=web_2013&client=kt&pn=${pages - 1}&rn=${count}&rformat=json&encoding=utf8`, { headers, signal: AbortSignal.timeout(6000) });
+      const r = await fetch(`http://search.kuwo.cn/r.s?all=${encodeURIComponent(name)}&ft=music&itemset=web_2013&client=kt&pn=${pages - 1}&rn=${count}&rformat=json&encoding=utf8`, { headers, signal: AbortSignal.timeout(8000) });
       if (!r.ok) return null;
       const text = await r.text();
       let j = null;
@@ -261,14 +345,18 @@ async function kuwoFastFetch(types, p) {
     const id = String(p.get('id') || '').replace(/^MUSIC_/i, '');
     if (!/^\d+$/.test(id)) return null;
     if (types === 'url') {
-      const r = await fetch(`http://antiserver.kuwo.cn/anti.s?type=convert_url3&rid=MUSIC_${id}&format=mp3&response=url`, { headers, signal: AbortSignal.timeout(6000) });
+      const r = await fetch(`http://antiserver.kuwo.cn/anti.s?type=convert_url3&rid=MUSIC_${id}&format=mp3&response=url`, { headers, signal: AbortSignal.timeout(8000) });
       if (!r.ok) return null;
       const j = await r.json().catch(() => null);
-      if (!j || !j.url) return null;
+      if (!j || !j.url) {
+        // 该曲无直链 → 用歌名+歌手在酷我换一个可播版本
+        const fb = await fallbackAudioUrl('kuwo', id);
+        return fb ? JSON.stringify(fb) : null;
+      }
       return JSON.stringify({ url: j.url, br: 128000 });
     }
     if (types === 'lyric') {
-      const r = await fetch(`http://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${id}`, { headers: { ...headers, Referer: 'http://m.kuwo.cn/' }, signal: AbortSignal.timeout(6000) });
+      const r = await fetch(`http://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${id}`, { headers: { ...headers, Referer: 'http://m.kuwo.cn/' }, signal: AbortSignal.timeout(8000) });
       if (!r.ok) return null;
       const j = await r.json().catch(() => null);
       const list = j && j.data && Array.isArray(j.data.lrclist) ? j.data.lrclist : null;
@@ -303,7 +391,7 @@ async function bilibiliFastFetch(types, p) {
           // B 站对无 cookie 的直连请求返回 412 风控，带上 buvid3 即可正常返回
           Cookie: 'buvid3=9F4A3B2C-1D2E-4F5A-8B6C-7D8E9F0A1B2Cinfoc',
         },
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(8000),
       });
       if (!r.ok) return null;
       const j = await r.json().catch(() => null);
@@ -338,11 +426,348 @@ async function bilibiliFastFetch(types, p) {
         .filter((x) => x.id && x.name);
       return JSON.stringify(mapped);
     }
-    // bilibili 本身不提供直链/歌词：快速返回空，避免卡在慢中转，让前端立刻走跨源匹配播放
-    if (types === 'url') return JSON.stringify({ url: '' });
+    // bilibili：直接解析该视频的 DASH 音频流；解析不到再跨源匹配酷我
+    if (types === 'url') {
+      const id = String(p.get('id') || '');
+      if (!id) return JSON.stringify({ url: '' });
+      const direct = await bilibiliDirectAudioUrl(id);
+      if (direct) return JSON.stringify({ url: direct.url, alt: direct.alt, br: 128000 });
+      const fb = await fallbackAudioUrl('bilibili', id);
+      return JSON.stringify(fb || { url: '' });
+    }
     if (types === 'lyric') return JSON.stringify({ lyric: '' });
   } catch { /* 回落慢速链路 */ }
   return null;
+}
+
+/* ---------- 跨源兜底：原音源无直链（网易云 VIP/版权受限、B 站视频等）时，
+   用歌名 + 歌手在酷我直连快路径匹配可播放音频，彻底摆脱对 gdstudio 中转的依赖 ---------- */
+
+function stripTagsLoose(s) {
+  return decodeHtmlEntities(String(s || '').replace(/<[^>]+>/g, '')).trim();
+}
+
+/* 按音频源域名附带正确的 Referer，避免 CDN 因来源校验返回 403 */
+function audioRequestHeaders(audioUrl, range) {
+  const headers = { 'User-Agent': UA };
+  try {
+    const host = new URL(audioUrl).hostname;
+    if (/(^|\.)kuwo\.cn$/i.test(host)) headers.Referer = 'https://www.kuwo.cn/';
+    else if (/(^|\.)(163|126)\.com$/i.test(host) || /126\.net$/i.test(host)) headers.Referer = 'https://music.163.com/';
+    else if (/bilibili\.com$/i.test(host) || /bilivideo\.(com|cn)$/i.test(host)) headers.Referer = 'https://www.bilibili.com/';
+  } catch { /* ignore */ }
+  if (range) headers.Range = range;
+  return headers;
+}
+
+async function neteaseSongMeta(id) {
+  try {
+    const r = await fetch(`https://music.163.com/api/song/detail/?ids=%5B${id}%5D`, {
+      headers: { 'User-Agent': UA, 'Referer': 'https://music.163.com/', 'Accept': 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const song = j && Array.isArray(j.songs) ? j.songs[0] : null;
+    if (!song || !song.name) return null;
+    const artist = Array.isArray(song.artists) ? song.artists.map((a) => a && a.name).filter(Boolean).join(' ') : '';
+    return { name: song.name, artist, durationMs: Number(song.duration) || 0 };
+  } catch { return null; }
+}
+
+async function kuwoSongMeta(id) {
+  try {
+    const r = await fetch(`http://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${id}`, {
+      headers: { 'User-Agent': UA, 'Referer': 'http://m.kuwo.cn/' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const info = j && j.data && j.data.songinfo;
+    if (!info || !info.name) return null;
+    return { name: info.name, artist: info.artist || '', durationMs: (Number(info.duration) || 0) * 1000 };
+  } catch { return null; }
+}
+
+/* B 站视频标题常带【4K修复】【官方MV】等修饰，清洗后再拿去搜歌名 */
+function cleanBiliTitle(title) {
+  let t = stripTagsLoose(title);
+  t = t.replace(/[【\[（(][^】\]）)]{0,24}[】\]）)]/g, ' ');
+  t = t.replace(/\b(官方|高清|超清|完整版|动态歌词|歌词版|MV|Music Video|4K|1080P|720P|Live|现场版?)\b/gi, ' ');
+  t = t.replace(/[《》"“”]/g, ' ');
+  return t.replace(/\s+/g, ' ').trim();
+}
+
+async function bilibiliMeta(id) {
+  try {
+    const api = /^BV/i.test(id)
+      ? `https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(id)}`
+      : `https://api.bilibili.com/x/web-interface/view?aid=${encodeURIComponent(id)}`;
+    const r = await fetch(api, {
+      headers: {
+        'User-Agent': UA,
+        'Referer': 'https://www.bilibili.com/',
+        Cookie: 'buvid3=9F4A3B2C-1D2E-4F5A-8B6C-7D8E9F0A1B2Cinfoc',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const d = j && j.code === 0 ? j.data : null;
+    if (!d || !d.title) return null;
+    return { name: cleanBiliTitle(d.title), artist: (d.owner && d.owner.name) || '' };
+  } catch { return null; }
+}
+
+function parseBiliDurationSec(d) {
+  if (typeof d === 'number') return d;
+  const parts = String(d || '').split(':').map(Number);
+  if (!parts.length || parts.some((n) => !Number.isFinite(n))) return 0;
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
+}
+
+/* 直接解析 B 站视频的 DASH 音频流（原曲音源，无需登录）
+   不再额外探测：直接返回码率最高的主线路 + 备用线路，由取流环节验证并在失败时自动切换 */
+async function bilibiliDirectAudioUrl(videoId, hintCid) {
+  const isBv = /^BV/i.test(videoId);
+  const idParam = isBv ? `bvid=${encodeURIComponent(videoId)}` : `aid=${encodeURIComponent(videoId)}`;
+  const headers = {
+    'User-Agent': UA,
+    'Referer': 'https://www.bilibili.com/',
+    Cookie: 'buvid3=9F4A3B2C-1D2E-4F5A-8B6C-7D8E9F0A1B2Cinfoc',
+  };
+  const __t = Date.now();
+  try {
+    let cid = hintCid || biliCidCache.get(videoId) || 0;
+    if (!cid) {
+      const r = await fetch(`https://api.bilibili.com/x/web-interface/view?${idParam}`, { headers, signal: AbortSignal.timeout(8000) });
+      if (!r.ok) return null;
+      const vj = await r.json().catch(() => null);
+      cid = vj && vj.code === 0 && vj.data && vj.data.cid;
+      if (!cid) return null;
+      biliCidCache.set(videoId, cid);
+      console.log(`[relay] bili view ${Date.now() - __t}ms`);
+    }
+    const r2 = await fetch(`https://api.bilibili.com/x/player/playurl?${idParam}&cid=${cid}&fnval=16&fourk=1`, {
+      headers: { ...headers, Referer: `https://www.bilibili.com/video/${videoId}/` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r2.ok) { console.log(`[relay] bili playurl http ${r2.status}`); return null; }
+    const pj = await r2.json().catch(() => null);
+    const audios = pj && pj.code === 0 && pj.data && pj.data.dash && Array.isArray(pj.data.dash.audio) ? pj.data.dash.audio : [];
+    if (!audios.length) { console.log(`[relay] bili playurl 无音轨 code=${pj && pj.code} msg=${pj && pj.message}`); return null; }
+    const best = audios.slice().sort((a, b) => (Number(b.bandwidth) || 0) - (Number(a.bandwidth) || 0))[0];
+    const urls = [best.baseUrl, best.base_url, ...(Array.isArray(best.backupUrl) ? best.backupUrl : [])].filter(Boolean);
+    if (!urls.length) return null;
+    console.log(`[relay] bili playurl ${Date.now() - __t}ms`);
+    return { url: urls[0], alt: urls.slice(1, 3), cid };
+  } catch { /* ignore */ }
+  return null;
+}
+
+/* 在 B 站按歌名+歌手找最匹配的原曲视频，并解析出可直接播放的音频流 */
+async function bilibiliAudioResolve(name, artist, durationMs) {
+  try {
+    const __tS = Date.now();
+    const keyword = `${name} ${artist || ''}`.trim();
+    const r = await fetch(`https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(keyword)}&page=1&page_size=12`, {
+      headers: {
+        'User-Agent': UA,
+        'Referer': 'https://search.bilibili.com/',
+        'Origin': 'https://search.bilibili.com',
+        'Accept': 'application/json',
+        Cookie: 'buvid3=9F4A3B2C-1D2E-4F5A-8B6C-7D8E9F0A1B2Cinfoc',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return null;
+    const j = await r.json().catch(() => null);
+    const list = j && j.code === 0 && j.data && Array.isArray(j.data.result) ? j.data.result : [];
+    const nName = normText(name);
+    const nArtist = normText(artist);
+    if (!nName) return null;
+    const BAD_RE = /伴奏|ktv|片段|铃声|纯音乐|翻唱|cover|dj|remix|现场|live|演唱会|钢琴|吉他|教程|教学|指法|谱|鬼畜|混剪|串烧|合集|盘点|reaction/i;
+    const scored = list
+      .filter((v) => v && v.bvid)
+      .map((v, i) => {
+        const rawTitle = stripTagsLoose(v.title);
+        const tn = normText(cleanBiliTitle(v.title));
+        const durSec = parseBiliDurationSec(v.duration);
+        let score = 0;
+        if (tn.includes(nName)) score += 60;
+        else if (nName.includes(tn) && tn) score += 20;
+        else score -= 100; // 标题不含歌名直接淘汰
+        if (nArtist && tn.includes(nArtist)) score += 60;
+        else if (nArtist) score -= 45;
+        if (BAD_RE.test(rawTitle)) score -= 120;
+        if (durationMs && durSec) {
+          const diff = Math.abs(durSec - durationMs / 1000);
+          if (diff <= 10) score += 80;
+          else if (diff <= 30) score += 45;
+          else if (diff <= 90) score += 10;
+          else if (diff > 150) score -= 50;
+        }
+        if (durSec && durSec < 45) score -= 60;
+        return { v, score, i };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, b) => (b.score - a.score) || (a.i - b.i));
+    console.log(`[relay] bili search ${Date.now() - __tS}ms 候选=${scored.length}`);
+    for (const { v } of scored.slice(0, 3)) {
+      const __tC = Date.now();
+      const direct = await bilibiliDirectAudioUrl(v.bvid);
+      console.log(`[relay] bili ${v.bvid} 解析=${Date.now() - __tC}ms ok=${!!direct}`);
+      if (direct) {
+        return { bvid: v.bvid, cid: direct.cid, name: stripTagsLoose(v.title), author: v.author || '', url: direct.url, alt: direct.alt };
+      }
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+async function kuwoUrlByRid(rid) {
+  try {
+    const r = await fetch(`http://antiserver.kuwo.cn/anti.s?type=convert_url3&rid=MUSIC_${rid}&format=mp3&response=url`, {
+      headers: { 'User-Agent': UA },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return null;
+    const j = await r.json().catch(() => null);
+    return j && j.url ? j.url : null;
+  } catch { return null; }
+}
+
+/* 在酷我按歌名(+歌手)挑选最匹配且确实可播的音频直链（过滤伴奏/KTV/片段等） */
+async function kuwoResolvePlayable(name, artist, excludeRid = '') {
+  try {
+    const keyword = `${name} ${artist || ''}`.trim();
+    const r = await fetch(`http://search.kuwo.cn/r.s?all=${encodeURIComponent(keyword)}&ft=music&itemset=web_2013&client=kt&pn=0&rn=10&rformat=json&encoding=utf8`, {
+      headers: { 'User-Agent': UA },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return null;
+    const text = await r.text();
+    let j = null;
+    try { j = JSON.parse(text); } catch { try { j = JSON.parse(text.replace(/'/g, '"')); } catch { return null; } }
+    const list = j && Array.isArray(j.abslist) ? j.abslist : [];
+    const nName = normText(name);
+    const nArtist = normText(artist);
+    if (!nName) return null;
+    const BAD_RE = /伴奏|ktv|片段|铃声|纯音乐|翻唱|cover|原唱|改编|dj|remix|现场|live|演唱会|钢琴|吉他|八音盒|烟嗓|女声|男声|0\.9x|加速|慢速|升调|降调|mp3\.\d/i;
+    const candidates = list.map((s, i) => {
+      const rid = String(s.MUSICRID || '').replace(/^MUSIC_/i, '');
+      const songName = decodeHtmlEntities(s.SONGNAME || s.NAME || '').trim();
+      const artistRaw = decodeHtmlEntities(s.ARTIST || '').trim();
+      return {
+        rid,
+        name: songName,
+        artist: artistRaw,
+        nn: normText(songName),
+        na: normText(artistRaw),
+        dur: (Number(s.DURATION) || 0) * 1000,
+        i,
+      };
+    })
+      // 明显是翻唱/伴奏/改版的直接剔除；歌名必须能对上
+      .filter((c) => /^\d+$/.test(c.rid) && c.rid !== String(excludeRid) && c.nn
+        && !BAD_RE.test(c.name) && !BAD_RE.test(c.artist)
+        && (c.nn === nName || c.nn.includes(nName) || nName.includes(c.nn)))
+      .map((c) => {
+        let score = 0;
+        if (c.nn === nName) score += 100;
+        else if (c.nn.includes(nName)) score += 50;
+        else score += 20;
+        // 有目标歌手时必须对上原唱，宁缺毋滥（避免播成别人的同名翻唱）
+        if (nArtist) {
+          if (c.na.includes(nArtist)) score += 70;
+          else if (c.na && nArtist.includes(c.na)) score += 30;
+          else score -= 120;
+        }
+        if (c.dur && c.dur < 60 * 1000) score -= 40;
+        else if (c.dur >= 90 * 1000) score += 10;
+        return { ...c, score };
+      })
+      .filter((c) => c.score > 0)
+      .sort((a, b) => (b.score - a.score) || (a.i - b.i));
+    for (const c of candidates.slice(0, 4)) {
+      const url = await kuwoUrlByRid(c.rid);
+      if (!url) continue;
+      // 快速校验直链确实可播（只取前 1KB 探测）
+      try {
+        const probe = await fetch(url, { headers: audioRequestHeaders(url, 'bytes=0-1023'), signal: AbortSignal.timeout(8000) });
+        const ok = probe.ok || probe.status === 206;
+        if (probe.body) probe.body.cancel().catch(() => {});
+        if (ok) return { rid: c.rid, name: c.name, artist: c.artist, url };
+      } catch { /* 试下一候选 */ }
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+async function fallbackAudioFromMeta(source, id, meta) {
+  if (!meta || !meta.name) return null;
+  const mapKey = `${source}:${id}`;
+  // 0) 之前命中过：优先复用上次的换源结果（免搜索/免匹配，直接 playurl 或取酷我直链）
+  const remembered = fallbackMap[mapKey];
+  if (remembered && Date.now() - (remembered.ts || 0) < 7 * 24 * 3600 * 1000) {
+    if (remembered.kind === 'bilibili' && remembered.bvid) {
+      const direct = await bilibiliDirectAudioUrl(remembered.bvid, remembered.cid);
+      if (direct) {
+        console.log(`[relay] 跨源兜底(记忆) ${source}:${id} → bilibili:${remembered.bvid}`);
+        return {
+          url: direct.url,
+          alt: direct.alt,
+          br: 128000,
+          fallback: { source: 'bilibili', id: remembered.bvid, name: remembered.name || meta.name, artist: remembered.author || meta.artist },
+        };
+      }
+      console.log(`[relay] 记忆换源失效，重新匹配 ${source}:${id}（bvid=${remembered.bvid} cid=${remembered.cid}）`);
+      delete fallbackMap[mapKey];
+      saveFallbackMapSoon();
+    } else if (remembered.kind === 'kuwo' && remembered.rid) {
+      const url = await kuwoUrlByRid(remembered.rid);
+      if (url) {
+        console.log(`[relay] 跨源兜底(记忆) ${source}:${id} → kuwo:${remembered.rid}`);
+        return {
+          url,
+          br: 128000,
+          fallback: { source: 'kuwo', id: remembered.rid, name: remembered.name || meta.name, artist: remembered.artist || meta.artist },
+        };
+      }
+    }
+  }
+  // 1) 优先 B 站：大量原曲音源可直接取 DASH 音轨，不受网易云 VIP/版权下架影响
+  if (source !== 'bilibili') {
+    const bili = await bilibiliAudioResolve(meta.name, meta.artist, meta.durationMs || 0);
+    if (bili) {
+      console.log(`[relay] 跨源兜底 ${source}:${id} → bilibili:${bili.bvid} ${bili.name}`);
+      rememberFallback(mapKey, { kind: 'bilibili', bvid: bili.bvid, cid: bili.cid, name: bili.name, author: bili.author });
+      return {
+        url: bili.url,
+        alt: bili.alt,
+        br: 128000,
+        fallback: { source: 'bilibili', id: bili.bvid, name: bili.name, artist: bili.author },
+      };
+    }
+  }
+  // 2) 酷我：仅接受原唱对得上的版本，避免播成翻唱/伴奏
+  const hit = await kuwoResolvePlayable(meta.name, meta.artist, source === 'kuwo' ? String(id) : '');
+  if (!hit) return null;
+  console.log(`[relay] 跨源兜底 ${source}:${id} → kuwo:${hit.rid} ${hit.name} - ${hit.artist}`);
+  rememberFallback(mapKey, { kind: 'kuwo', rid: hit.rid, name: hit.name, artist: hit.artist });
+  return {
+    url: hit.url,
+    br: 128000,
+    fallback: { source: 'kuwo', id: hit.rid, name: hit.name, artist: hit.artist },
+  };
+}
+
+async function fallbackAudioUrl(source, id) {
+  let meta = null;
+  if (source === 'netease') meta = await neteaseSongMeta(id);
+  else if (source === 'bilibili') meta = await bilibiliMeta(id);
+  else if (source === 'kuwo') meta = await kuwoSongMeta(id);
+  return fallbackAudioFromMeta(source, id, meta);
 }
 
 /* 官方接口直连快路径（网易云 / 酷我 / 哔哩哔哩），绕过慢速 gdstudio 浏览器中转（实测 2~10s）
@@ -376,9 +801,9 @@ async function neteaseFastFetch(query) {
 
       // 并行：歌曲搜索 + 歌手搜索（cloudsearch/pc 接口一次返回带封面直链/时长/热度，无需再补详情）
       const [songRes, artistRes] = await Promise.all([
-        fetch(`https://music.163.com/api/cloudsearch/pc?s=${encodeURIComponent(name)}&type=1&offset=${upstreamOffset}&limit=${upstreamLimit}&total=true`, { headers, signal: AbortSignal.timeout(6000) })
+        fetch(`https://music.163.com/api/cloudsearch/pc?s=${encodeURIComponent(name)}&type=1&offset=${upstreamOffset}&limit=${upstreamLimit}&total=true`, { headers, signal: AbortSignal.timeout(8000) })
           .then(jsonOrNull).catch(() => null),
-        fetch(`https://music.163.com/api/cloudsearch/pc?s=${encodeURIComponent(name)}&type=100&offset=0&limit=3&total=true`, { headers, signal: AbortSignal.timeout(6000) })
+        fetch(`https://music.163.com/api/cloudsearch/pc?s=${encodeURIComponent(name)}&type=100&offset=0&limit=3&total=true`, { headers, signal: AbortSignal.timeout(8000) })
           .then(jsonOrNull).catch(() => null),
       ]);
 
@@ -420,7 +845,7 @@ async function neteaseFastFetch(query) {
       const hintArtistNorm = hintArtist ? normText(hintArtist.name) : '';
       let artistEntries = [];
       if (matchedArtist) {
-        const ar = await fetch(`https://music.163.com/api/v1/artist/songs?id=${matchedArtist.id}&offset=${(pages - 1) * count}&limit=${Math.min(count, 50)}&order=hot`, { headers, signal: AbortSignal.timeout(6000) })
+        const ar = await fetch(`https://music.163.com/api/v1/artist/songs?id=${matchedArtist.id}&offset=${(pages - 1) * count}&limit=${Math.min(count, 50)}&order=hot`, { headers, signal: AbortSignal.timeout(8000) })
           .then(jsonOrNull).catch(() => null);
         if (ar && Array.isArray(ar.songs)) {
           artistEntries = ar.songs.map(mapEntry).map((e) => ({ ...e, byArtist: true }));
@@ -489,7 +914,7 @@ async function neteaseFastFetch(query) {
       if (!listId || !/^\d+$/.test(String(listId))) return null;
       const limit = Math.min(Math.max(parseInt(p.get('limit') || '20', 10) || 20, 1), 200);
       const offset = Math.max(parseInt(p.get('offset') || '0', 10) || 0, 0);
-      const r = await fetch(`https://music.163.com/api/v6/playlist/detail?id=${listId}&n=${offset + limit}`, { headers, signal: AbortSignal.timeout(6000) });
+      const r = await fetch(`https://music.163.com/api/v6/playlist/detail?id=${listId}&n=${offset + limit}`, { headers, signal: AbortSignal.timeout(8000) });
       if (!r.ok) return null;
       const j = await r.json();
       if (isNeteaseBlocked(j)) { markNeteaseBlocked(); return null; }
@@ -500,7 +925,7 @@ async function neteaseFastFetch(query) {
     const id = p.get('id');
     if (!id || !/^\d+$/.test(String(id))) return null; // 仅纯数字网易云 ID
     if (types === 'lyric') {
-      const r = await fetch(`https://music.163.com/api/song/lyric?id=${id}&lv=1&kv=1&tv=-1`, { headers, signal: AbortSignal.timeout(5000) });
+      const r = await fetch(`https://music.163.com/api/song/lyric?id=${id}&lv=1&kv=1&tv=-1`, { headers, signal: AbortSignal.timeout(8000) });
       if (!r.ok) return null;
       const j = await r.json();
       if (isNeteaseBlocked(j)) { markNeteaseBlocked(); return null; }
@@ -509,20 +934,55 @@ async function neteaseFastFetch(query) {
       return JSON.stringify({ lyric });
     }
     if (types === 'url') {
+      const __t0 = Date.now();
       const kbps = parseInt(p.get('br') || '320', 10) || 320;
       const br = kbps >= 999 ? 999000 : kbps * 1000;
-      const r = await fetch(`https://music.163.com/api/song/enhance/player/url?id=${id}&ids=%5B${id}%5D&br=${br}`, { headers, signal: AbortSignal.timeout(5000) });
-      if (!r.ok) return null;
-      const j = await r.json();
-      if (isNeteaseBlocked(j)) { markNeteaseBlocked(); return null; }
-      const item = j && Array.isArray(j.data) ? j.data[0] : null;
-      if (!item || !item.url) return null; // VIP/灰歌无直链 → 回落慢速链路（可能换源兜底）
+      // 与直链查询并行取歌曲元信息：VIP/无直链/接口限流时都能立刻开始跨源匹配
+      const metaP = neteaseSongMeta(id);
+      // 已记住换源结果的歌：与网易云直链查询并行取 B 站音轨，VIP 歌省掉一次串行等待
+      const remembered = fallbackMap[`netease:${id}`];
+      const rememberedValid = remembered && Date.now() - (remembered.ts || 0) < 7 * 24 * 3600 * 1000 && remembered.kind === 'bilibili' && remembered.bvid;
+      const rememberedP = rememberedValid ? bilibiliDirectAudioUrl(remembered.bvid, remembered.cid) : null;
+      let item = null;
+      try {
+        const r = await fetch(`https://music.163.com/api/song/enhance/player/url?id=${id}&ids=%5B${id}%5D&br=${br}`, { headers, signal: AbortSignal.timeout(8000) });
+        if (r.ok) {
+          const j = await r.json();
+          if (isNeteaseBlocked(j)) markNeteaseBlocked();
+          else if (j && Array.isArray(j.data)) item = j.data[0] || null;
+        }
+      } catch { /* 直链接口超时/异常：继续走跨源兜底 */ }
+      if (!item || !item.url) {
+        // 优先使用并行取回的“记忆换源”结果
+        if (rememberedP) {
+          const direct = await rememberedP.catch(() => null);
+          if (direct) {
+            console.log(`[relay] 跨源兜底(记忆并行) netease:${id} → bilibili:${remembered.bvid}`);
+            return JSON.stringify({
+              url: direct.url,
+              alt: direct.alt,
+              br: 128000,
+              fallback: { source: 'bilibili', id: remembered.bvid, name: remembered.name || '', artist: remembered.author || '' },
+            });
+          }
+          delete fallbackMap[`netease:${id}`];
+          saveFallbackMapSoon();
+          console.log(`[relay] 记忆换源失效，重新匹配 netease:${id}`);
+        }
+        // VIP/版权受限/限流无直链 → 服务端自动跨源匹配可播音频（优先 B 站原曲音轨，酷我兜底），不再依赖 gdstudio
+        const __t1 = Date.now();
+        const meta = await metaP;
+        console.log(`[relay] url ${id} 无直链 enhance=${__t1 - __t0}ms meta=${meta ? 'ok' : 'null'}@${Date.now() - __t0}ms`);
+        const fb = await fallbackAudioFromMeta('netease', id, meta);
+        console.log(`[relay] url ${id} 跨源=${fb ? 'ok' : 'fail'} 总耗时=${Date.now() - __t0}ms`);
+        return fb ? JSON.stringify(fb) : null;
+      }
       return JSON.stringify({ url: item.url, br: item.br || br, size: item.size || 0 });
     }
     if (types === 'pic') {
       const sid = p.get('sid');
       if (!sid || !/^\d+$/.test(String(sid))) return null; // 需要歌曲 ID 才能查封面
-      const r = await fetch(`https://music.163.com/api/song/detail/?ids=%5B${sid}%5D`, { headers, signal: AbortSignal.timeout(5000) });
+      const r = await fetch(`https://music.163.com/api/song/detail/?ids=%5B${sid}%5D`, { headers, signal: AbortSignal.timeout(8000) });
       if (!r.ok) return null;
       const j = await r.json();
       if (isNeteaseBlocked(j)) { markNeteaseBlocked(); return null; }
@@ -532,7 +992,9 @@ async function neteaseFastFetch(query) {
       const size = p.get('size') || '300';
       return JSON.stringify({ url: `${picUrl}?param=${size}y${size}` });
     }
-  } catch { /* 快路径失败 → 回落慢速链路 */ }
+  } catch (e) {
+    console.log('[relay] 快路径异常:', (e && e.message) || e);
+  }
   return null;
 }
 
@@ -559,6 +1021,9 @@ async function apiFetchUpstream(normalized) {
     return { from: 'FAST', text: fast };
   }
 
+  // gdstudio 已知不可用（熔断中）：直接快速失败，别让客户端干等
+  if (Date.now() < gdstudioDownUntil) return null;
+
   // 浏览器中转时去掉快路径专用参数 sid（gdstudio 不认识）
   let browserQuery = normalized;
   try {
@@ -566,8 +1031,8 @@ async function apiFetchUpstream(normalized) {
     if (bp.has('sid')) { bp.delete('sid'); browserQuery = bp.toString(); }
   } catch { /* ignore */ }
 
-  const p = await ensureBrowser();
   if (!ready && !(await warmUp())) return null;
+  const p = await ensureBrowser();
 
   // 慢速兜底总预算 20s：上游抖动时不把客户端挂死
   const budgetStart = Date.now();
@@ -623,6 +1088,51 @@ function cacheFileOf(key) {
   return path.join(AUDIO_CACHE_DIR, key.replace(/[^\w.-]/g, '_') + '.mp3');
 }
 
+/* 统一音频 MIME：B 站 DASH 音轨是 mp4a（mp4 容器）且 CDN 返回 application/octet-stream，
+   必须按 audio/mp4 提供，否则浏览器无法解码 */
+function normalizeAudioType(ct, url) {
+  const u = String(url || '').toLowerCase();
+  if (/bilivideo|\.m4s(\?|$)/.test(u)) return 'audio/mp4';
+  const s = String(ct || '').toLowerCase();
+  if (/mp4|m4a|aac/.test(s)) return 'audio/mp4';
+  return 'audio/mpeg';
+}
+
+/* 并行抢占式取流：同时向主/备用线路发起请求，谁先给出可用的 200/206 响应就用谁，
+   其余请求立即取消。解决单个 CDN 节点抽风/变慢导致切歌卡十几秒的问题 */
+async function fetchAudioFirst(urls, range) {
+  const list = [...new Set((urls || []).filter(Boolean))];
+  if (!list.length) return null;
+  const controllers = list.map(() => new AbortController());
+  const timers = [];
+  const attempts = list.map((u, i) => {
+    const ctl = controllers[i];
+    timers.push(setTimeout(() => { try { ctl.abort(); } catch (_) {} }, 8000));
+    return fetch(u, { headers: audioRequestHeaders(u, range), signal: ctl.signal })
+      .then((r) => ({ r, u, i }))
+      .catch(() => null);
+  });
+  const wrapped = attempts.map((p) => p.then((res) => new Promise((resolve, reject) => {
+    if (!res) return reject(new Error('request failed'));
+    if (res.r.ok || res.r.status === 206) return resolve(res);
+    if (res.r.body) res.r.body.cancel().catch(() => {});
+    reject(new Error(`status ${res.r.status}`));
+  })));
+  const cleanup = (winnerIdx) => {
+    timers.forEach((t) => clearTimeout(t));
+    controllers.forEach((ctl, i) => { if (i !== winnerIdx) { try { ctl.abort(); } catch (_) {} } });
+  };
+  try {
+    const winner = await Promise.any(wrapped);
+    cleanup(winner.i);
+    if (winner.i !== 0) console.log(`[relay] 取流采用备用线路 #${winner.i}`);
+    return { upstream: winner.r, url: winner.u };
+  } catch {
+    cleanup(-1);
+    return null;
+  }
+}
+
 /* 简易 LRU：超过上限按 mtime 淘汰最旧 */
 function enforceCacheQuota() {
   try {
@@ -647,6 +1157,14 @@ function enforceCacheQuota() {
 /* 带 Range 的静态文件服务（浏览器拖动进度条依赖 206） */
 function serveCachedFile(req, res, file) {
   const size = fs.statSync(file).size;
+  let type = 'audio/mpeg';
+  try {
+    const metaFile = file + '.type';
+    if (fs.existsSync(metaFile)) {
+      const saved = fs.readFileSync(metaFile, 'utf8').trim();
+      if (saved) type = saved;
+    }
+  } catch { /* ignore */ }
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Accept-Ranges', 'bytes');
   const m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
@@ -658,11 +1176,11 @@ function serveCachedFile(req, res, file) {
     res.writeHead(206, {
       'Content-Range': `bytes ${start}-${end}/${size}`,
       'Content-Length': String(end - start + 1),
-      'Content-Type': 'audio/mpeg',
+      'Content-Type': type,
     });
     return fs.createReadStream(file, { start, end }).pipe(res);
   }
-  res.writeHead(200, { 'Content-Length': String(size), 'Content-Type': 'audio/mpeg' });
+  res.writeHead(200, { 'Content-Length': String(size), 'Content-Type': type });
   fs.createReadStream(file).pipe(res);
 }
 
@@ -688,10 +1206,12 @@ async function handleStream(req, res, params) {
   const urlKey = `types=url&id=${id}&source=${source}&br=${br}&s=${sig()}`;
   const out = await apiFetch(urlKey);
   let audioUrl = null;
+  let altUrls = [];
   if (out) {
     try {
       const j = JSON.parse(out.text);
       audioUrl = j.url || (j.data && j.data.url) || null;
+      if (Array.isArray(j.alt)) altUrls = j.alt.filter((u) => typeof u === 'string' && u).slice(0, 2);
     } catch { /* ignore */ }
   }
   if (!audioUrl) {
@@ -699,17 +1219,19 @@ async function handleStream(req, res, params) {
     return res.end(JSON.stringify({ error: 'no audio url', id, source }));
   }
 
-  // 3. Node 直连音频 CDN：边转发给客户端边写磁盘缓存（透传 Range）
+  // 3. Node 直连音频 CDN：主/备用线路并行抢占取流；边转发给客户端边写磁盘缓存（透传 Range）
   const tmp = cachedFile + '.tmp';
+  const candidateUrls = [audioUrl, ...altUrls].filter(Boolean);
   try {
-    const headers = { 'User-Agent': UA, Referer: 'https://music.163.com/' };
-    if (req.headers.range) headers.Range = req.headers.range;
-    const upstream = await fetch(audioUrl, { headers });
-    if (upstream.ok || upstream.status === 206) {
+    const picked = await fetchAudioFirst(candidateUrls, req.headers.range);
+    if (picked) {
+      const upstream = picked.upstream;
+      const tryUrl = picked.url;
       const fullFetch = !req.headers.range || /^bytes=0-?\d*$/.test(req.headers.range) && !/bytes=\d+-\d+/.test(req.headers.range);
+      const audioType = normalizeAudioType(upstream.headers.get('content-type'), tryUrl);
       console.log(`[relay] stream direct ${id} status=${upstream.status}`);
       res.writeHead(upstream.status, {
-        'Content-Type': upstream.headers.get('content-type') || 'audio/mpeg',
+        'Content-Type': audioType,
         'Content-Length': upstream.headers.get('content-length') || '',
         'Content-Range': upstream.headers.get('content-range') || '',
         'Accept-Ranges': 'bytes',
@@ -736,6 +1258,7 @@ async function handleStream(req, res, params) {
             try {
               if (fs.statSync(tmp).size > 1024) {
                 fs.renameSync(tmp, cachedFile);
+                try { fs.writeFileSync(cachedFile + '.type', audioType); } catch { /* ignore */ }
                 enforceCacheQuota();
               } else fs.rmSync(tmp, { force: true });
             } catch { /* ignore */ }
@@ -751,31 +1274,45 @@ async function handleStream(req, res, params) {
       });
       return;
     }
+    console.log(`[relay] 直连线路均不可用，改用浏览器代取 ${id}`);
   } catch (e) {
-    console.log(`[relay] 直连音频失败(${e.message})，改用浏览器代取`);
+    console.log(`[relay] 取流异常(${e.message})，改用浏览器代取 ${id}`);
   }
 
-  // 4. 兜底：浏览器整段取回 → 写缓存 → 带 Range 服务
-  const p = await ensureBrowser();
-  const b64 = await p.evaluate(async (u) => {
-    const r = await fetch(u);
-    if (!r.ok) return null;
-    const bytes = new Uint8Array(await r.arrayBuffer());
-    let bin = '';
-    const CHUNK = 0x8000;
-    for (let i = 0; i < bytes.length; i += CHUNK) {
-      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
-    }
-    return btoa(bin);
-  }, audioUrl);
-  if (!b64 || b64.length < 1500) {
+  // 4. 兜底：仅当 relay 的 Chrome 已在运行时才用浏览器整段取回（限时 5s）；
+  //    不再为一次取流临时启动 9 个 Chrome 进程（拖慢切歌且白占内存）
+  if (!browser || !page || page.isClosed()) {
     res.writeHead(502);
     return res.end('audio fetch failed');
   }
-  fs.writeFileSync(cachedFile, Buffer.from(b64, 'base64'));
-  enforceCacheQuota();
-  console.log(`[relay] stream via browser ${id} cached`);
-  serveCachedFile(req, res, cachedFile);
+  try {
+    const p = page;
+    const evalPromise = p.evaluate(async (u) => {
+      const r = await fetch(u);
+      if (!r.ok) return null;
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      let bin = '';
+      const CHUNK = 0x8000;
+      for (let i = 0; i < bytes.length; i += CHUNK) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+      }
+      return btoa(bin);
+    }, audioUrl).catch(() => null);
+    const timer = new Promise((resolve) => setTimeout(() => resolve(null), 5000));
+    const b64 = await Promise.race([evalPromise, timer]);
+    if (!b64 || b64.length < 1500) {
+      res.writeHead(502);
+      return res.end('audio fetch failed');
+    }
+    fs.writeFileSync(cachedFile, Buffer.from(b64, 'base64'));
+    try { fs.writeFileSync(cachedFile + '.type', normalizeAudioType('', audioUrl)); } catch { /* ignore */ }
+    enforceCacheQuota();
+    console.log(`[relay] stream via browser ${id} cached`);
+    serveCachedFile(req, res, cachedFile);
+  } catch (e) {
+    if (!res.headersSent) res.writeHead(502);
+    res.end('audio fetch failed');
+  }
 }
 
 /* ---------- /warm ---------- */
@@ -812,15 +1349,19 @@ async function handleWarm(req, res, params) {
     const urlKey = `types=url&id=${id}&source=${source}&br=${br}`;
     const out = await apiFetch(urlKey);
     let audioUrl = null;
+    let altUrls = [];
     if (out) {
       try {
         const j = JSON.parse(out.text);
         audioUrl = j.url || (j.data && j.data.url) || null;
+        if (Array.isArray(j.alt)) altUrls = j.alt.filter((u) => typeof u === 'string' && u).slice(0, 2);
       } catch { /* ignore */ }
     }
     if (!audioUrl) return done({ ok: false, error: 'no url' });
-    const upstream = await fetch(audioUrl, { headers: { 'User-Agent': UA, Referer: 'https://music.163.com/' } });
-    if (!upstream.ok || !upstream.body) return done({ ok: false, error: `http ${upstream.status}` });
+    const picked = await fetchAudioFirst([audioUrl, ...altUrls], null);
+    if (!picked || !picked.upstream.body) return done({ ok: false, error: 'audio fetch failed' });
+    const upstream = picked.upstream;
+    const audioType = normalizeAudioType(upstream.headers.get('content-type'), picked.url);
     await new Promise((resolve, reject) => {
       const ws = fs.createWriteStream(tmp);
       ws.on('error', reject);
@@ -829,6 +1370,7 @@ async function handleWarm(req, res, params) {
     const size = fs.statSync(tmp).size;
     if (size > 1024) {
       fs.renameSync(tmp, cachedFile);
+      try { fs.writeFileSync(cachedFile + '.type', audioType); } catch { /* ignore */ }
       enforceCacheQuota();
       console.log(`[relay] warm OK ${id} ${Math.round(size / 1024)}KB`);
       done({ ok: true, size });
@@ -887,6 +1429,10 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, process.env.LISTEN_HOST || '0.0.0.0', async () => {
+  // 后台预解析常用上游域名，配合 DNS 缓存消除首次连接时的解析等待
+  ['music.163.com', 'api.bilibili.com', 'search.kuwo.cn', 'antiserver.kuwo.cn', 'm.kuwo.cn'].forEach((h) => {
+    try { dns.lookup(h, () => {}); } catch { /* ignore */ }
+  });
   console.log(`[relay] Solara Relay v2 已监听 http://localhost:${PORT}`);
   console.log(`[relay] 候选节点: ${API_BASES.map((b) => new URL(b).hostname).join(' | ')}`);
   console.log('[relay] 预热过盾中…');

@@ -17,6 +17,7 @@
 const express     = require('express');
 const cookieParser = require('cookie-parser');
 const path        = require('path');
+const crypto      = require('node:crypto');
 const { Readable } = require('node:stream');
 
 const createAuthMiddleware  = require('./routes/auth');
@@ -52,6 +53,19 @@ app.use('/api', createAccountsRouter(PASSWORD));
 // GET /login → 提供 login.html
 app.get('/login', (req, res) => {
   res.sendFile(path.join(ROOT_DIR, 'login.html'));
+});
+
+// GET /guest → 游客模式入口（需开启 ALLOW_GUEST=1）：分配独立游客空间后进入播放器
+app.get('/guest', (req, res) => {
+  if (process.env.ALLOW_GUEST !== '1') return res.redirect(302, '/login');
+  let gid = req.cookies && req.cookies.rf_gid;
+  if (!gid || !/^[a-f0-9]{16,32}$/.test(gid)) {
+    gid = crypto.randomBytes(10).toString('hex');
+  }
+  const maxAge = 7 * 24 * 3600 * 1000;
+  res.cookie('rf_guest', '1', { httpOnly: true, sameSite: 'lax', maxAge });
+  res.cookie('rf_gid', gid, { httpOnly: true, sameSite: 'lax', maxAge });
+  res.redirect(302, '/');
 });
 
 // ─── 认证中间件（公开路径会被自动跳过，见 routes/auth.js）───────────────────
