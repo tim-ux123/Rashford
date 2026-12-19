@@ -30,7 +30,10 @@ function fadeVolume(audio, from, to, ms) {
 }
 
 function applySwitchFade(audio, state) {
-    const target = Math.max(0, Math.min(1, Number.isFinite(state.playerVolume) ? state.playerVolume : audio.volume));
+    // 音量基准必须用 state.volume（app 真实音量状态）：audio.volume 可能被上一次
+    // 被拦截/失败的播放归零，直接拿它当目标会导致首次点歌静音、拨一下静音才恢复
+    const base = Number.isFinite(state.volume) ? state.volume : audio.volume;
+    const target = Math.max(0, Math.min(1, base));
     if (!audio.paused && audio.volume > 0.03) {
         fadeVolume(audio, audio.volume, 0, 170);
     } else {
@@ -39,9 +42,10 @@ function applySwitchFade(audio, state) {
     audio.addEventListener("playing", () => {
         fadeVolume(audio, 0, target, 380);
     }, { once: true });
-    // 兜底：3 秒内没等到 playing（如自动播放被拦）也不要让音量停在 0
+    // 兜底：3 秒内没等到 playing（如自动播放被拦/起播失败）也把音量还原，
+    // 不让 audio 元素残留 0 音量影响后续播放与其他读取方
     setTimeout(() => {
-        if (audio.volume < 0.02 && !audio.paused) audio.volume = target;
+        if (audio.volume < 0.02 && target > 0.02) audio.volume = target;
     }, 3000);
 }
 

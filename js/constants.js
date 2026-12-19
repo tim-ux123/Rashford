@@ -21,6 +21,7 @@ export const EXPLORE_RADAR_GENRES = [
 export const SOURCE_OPTIONS = [
     { value: "netease", label: "网易云音乐" },
     { value: "kuwo", label: "酷我音乐" },
+    { value: "tencent", label: "QQ音乐" },
     { value: "joox", label: "JOOX音乐" },
     { value: "bilibili", label: "哔哩哔哩" }
 ];
@@ -171,6 +172,7 @@ export const API = {
                 lyric_id: song.lyric_id,
                 source: song.source,
                 pic: typeof song.pic === "string" && song.pic ? song.pic : "",
+                artist_id: song.artist_id != null ? String(song.artist_id) : "",
                 duration: Number(song.duration) || 0,
                 byArtist: Boolean(song.byArtist),
             }));
@@ -237,6 +239,73 @@ export const API = {
             console.error("API request failed:", error);
             throw error;
         }
+    },
+
+    /** 拉取歌单：元信息（名称/封面/播放量）+ 曲目列表，供发现页使用 */
+    getPlaylistFull: async (playlistId, limit = 30, options = {}) => {
+        const signature = API.generateSignature();
+        const params = new URLSearchParams({
+            types: "playlist",
+            id: playlistId,
+            limit: String(Math.max(1, Math.min(200, Math.trunc(limit) || 30))),
+            offset: "0",
+            s: signature,
+        });
+        const url = `${API.baseUrl}?${params.toString()}`;
+        const data = await API.fetchJson(url, null, options);
+        const pl = data && data.playlist ? data.playlist : {};
+        const tracks = Array.isArray(pl.tracks) ? pl.tracks.slice(0, Number(params.get("limit"))) : [];
+        return {
+            name: pl.name || "",
+            cover: pl.coverImgUrl ? String(pl.coverImgUrl).replace(/^http:/, "https:") : "",
+            playCount: Number(pl.playCount) || 0,
+            trackCount: Number(pl.trackCount) || tracks.length,
+            tracks: tracks.map(track => ({
+                id: track.id,
+                name: track.name,
+                artist: Array.isArray(track.ar) ? track.ar.map(a => a && a.name || "").filter(Boolean).join(" / ") : (track.artists || []).map(a => a && a.name || "").filter(Boolean).join(" / "),
+                album: (track.al && track.al.name) || (track.album && track.album.name) || "",
+                source: "netease",
+                lyric_id: track.id,
+                pic: (track.al && track.al.picUrl) ? String(track.al.picUrl).replace(/^http:/, "https:") : "",
+                pic_id: (track.al && (track.al.picId || track.al.pic)) || "",
+                url_id: track.id,
+                duration: Number(track.dt || track.duration) || 0,
+                popularity: Number(track.pop || track.popularity) || 0,
+            })),
+        };
+    },
+
+    /** QQ 巅峰榜（26=热歌榜 / 62=飙升榜 / 27=新歌榜）：返回 {name, period, list:[{rank,name,artist,pic,albumMid,songId}]} */
+    getTencentBoard: async (boardId = "26", options = {}) => {
+        const signature = API.generateSignature();
+        const url = `${API.baseUrl}?types=board&source=tencent&id=${encodeURIComponent(boardId)}&s=${signature}`;
+        return API.fetchJson(url, null, options);
+    },
+
+    /** 网易云官方歌单池（歌单广场精选，cat=热门/流行/欧美…，order=hot 按热度）：返回 [{id,name,cover,playCount,trackCount,tags,description}] */
+    getTopPlaylists: async (cat = "热门", page = 0, options = {}) => {
+        const signature = API.generateSignature();
+        const params = new URLSearchParams({
+            types: "playlist_top",
+            cat,
+            order: "hot",
+            page: String(Math.max(0, Math.trunc(page) || 0)),
+            s: signature,
+        });
+        const data = await API.fetchJson(`${API.baseUrl}?${params.toString()}`, null, options);
+        const list = data && Array.isArray(data.playlists) ? data.playlists : [];
+        return list
+            .filter((pl) => pl && pl.id && pl.name)
+            .map((pl) => ({
+                id: String(pl.id),
+                name: pl.name,
+                cover: String(pl.coverImgUrl || "").replace(/^http:/, "https:"),
+                playCount: Number(pl.playCount) || 0,
+                trackCount: Number(pl.trackCount) || 0,
+                tags: Array.isArray(pl.tags) ? pl.tags : [],
+                description: String(pl.description || "").replace(/\s+/g, " ").slice(0, 60),
+            }));
     },
 
     getSongUrl: (song, quality = "320") => {

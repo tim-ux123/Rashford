@@ -61,7 +61,7 @@ function ensureStyle() {
         .ft-week-label { font-size: .68rem; color: var(--text-secondary-color, #999); white-space: nowrap; }
         .ft-week-col.is-today .ft-week-label { color: var(--primary-color); font-weight: 700; }
         .ft-rank-list { display: flex; flex-direction: column; gap: 6px; }
-        .ft-rank-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 10px; background: var(--component-bg, rgba(128,128,128,.08)); font-size: .82rem; }
+        .ft-rank-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 10px; background: var(--row-pill-bg, rgba(128,128,128,.08)); font-size: .82rem; }
         .ft-rank-row.is-clickable { cursor: pointer; border: 1px solid transparent; transition: background .16s ease, border-color .16s ease; }
         .ft-rank-row.is-clickable:hover { background: var(--item-hover-bg, rgba(128,128,128,.16)); border-color: var(--primary-color); }
         .ft-rank-no { width: 18px; height: 18px; border-radius: 6px; font-size: .66rem; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; background: var(--component-bg, rgba(128,128,128,.18)); color: var(--text-secondary-color, #999); flex-shrink: 0; }
@@ -69,7 +69,33 @@ function ensureStyle() {
         .ft-rank-row:nth-child(2) .ft-rank-no, .ft-rank-row:nth-child(3) .ft-rank-no { color: var(--primary-color); }
         .ft-rank-main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .ft-rank-name { font-weight: 600; }
-        .ft-rank-sub { color: var(--text-secondary-color, #999); font-size: .72rem; margin-left: 6px; }
+        .ft-rank-sub { color: var(--row-sub-text, #999); font-size: .72rem; margin-left: 6px; }
+
+        /* 猜歌挑战 */
+        .ft-guess-top { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: .78rem; font-weight: 700; }
+        .ft-guess-score { color: var(--primary-color); }
+        .ft-guess-streak { color: #e8a33d; }
+        .ft-guess-best { margin-left: auto; color: var(--text-tertiary-color, #999); font-weight: 600; }
+        .ft-guess-stage { min-height: 44px; display: flex; align-items: center; justify-content: center; text-align: center; font-size: .86rem; color: var(--text-color); background: var(--row-pill-bg, rgba(128,128,128,.08)); border-radius: 12px; padding: 8px 12px; margin-bottom: 12px; line-height: 1.5; }
+        .ft-guess-options { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 12px; }
+        .ft-guess-opt { border: 1px solid var(--apple-glass-border, rgba(128,128,128,.2)); border-radius: 11px; padding: 11px 12px; background: var(--row-pill-bg, rgba(128,128,128,.08)); color: var(--text-color, #fff); font-family: inherit; font-size: .82rem; font-weight: 600; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background .14s ease, border-color .14s ease, transform .12s ease; }
+        .ft-guess-opt:hover:not(:disabled) { border-color: var(--primary-color); transform: translateY(-1px); }
+        .ft-guess-opt.is-right { background: rgba(49,194,124,.18); border-color: #31c27c; color: #31c27c; }
+        .ft-guess-opt.is-bad { background: rgba(220,80,80,.15); border-color: #dc5050; color: #dc5050; }
+        .ft-guess-opt:disabled { cursor: default; opacity: .92; }
+        .ft-guess-actions { display: flex; justify-content: center; gap: 10px; }
+
+        /* 听歌成就 */
+        .ft-ach-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 10px; margin-top: 10px; }
+        .ft-ach-card { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 14px 10px 12px; border-radius: 14px; background: var(--row-pill-bg, rgba(128,128,128,.08)); border: 1px solid transparent; text-align: center; }
+        .ft-ach-card.is-done { border-color: rgba(49,194,124,.4); background: rgba(49,194,124,.08); }
+        .ft-ach-icon { font-size: 1.5rem; filter: grayscale(0); }
+        .ft-ach-card:not(.is-done) .ft-ach-icon { filter: grayscale(.9); opacity: .7; }
+        .ft-ach-name { font-size: .8rem; font-weight: 800; color: var(--text-color, #fff); }
+        .ft-ach-desc { font-size: .66rem; color: var(--text-secondary-color, #999); line-height: 1.4; }
+        .ft-ach-bar { width: 100%; height: 4px; border-radius: 999px; background: rgba(128,128,128,.18); overflow: hidden; margin-top: 3px; }
+        .ft-ach-bar i { display: block; height: 100%; border-radius: 999px; background: var(--primary-color, #10a37f); transition: width .3s ease; }
+        .ft-ach-prog { font-size: .62rem; color: var(--text-tertiary-color, #888); font-variant-numeric: tabular-nums; }
         .ft-rank-cover, .ft-rank-avatar { position: relative; width: 34px; height: 34px; border-radius: 9px; overflow: hidden; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: rgba(128,128,128,.16); color: var(--text-secondary-color, #999); font-size: .78rem; }
         .ft-rank-avatar { width: 30px; height: 30px; border-radius: 50%; font-size: .78rem; font-weight: 700; background: var(--component-bg, rgba(128,128,128,.18)); color: var(--primary-color); }
         .ft-rank-cover img, .ft-rank-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -94,7 +120,7 @@ function ensureStyle() {
         .ft-daily-title { font-size: .96rem; font-weight: 700; }
         .ft-daily-sub { font-size: .72rem; color: var(--text-secondary-color, #999); margin-top: 4px; line-height: 1.5; }
         .ft-daily-list { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
-        .ft-daily-row { display: flex; align-items: center; gap: 10px; padding: 7px 9px; border-radius: 12px; background: var(--component-bg, rgba(128,128,128,.1)); border: 1px solid transparent; cursor: pointer; text-align: left; font-family: inherit; color: var(--text-color, #fff); transition: background .16s ease, border-color .16s ease; }
+        .ft-daily-row { display: flex; align-items: center; gap: 10px; padding: 7px 9px; border-radius: 12px; background: var(--row-pill-bg, rgba(128,128,128,.1)); border: 1px solid transparent; cursor: pointer; text-align: left; font-family: inherit; color: var(--text-color, #fff); transition: background .16s ease, border-color .16s ease; }
         .ft-daily-row:hover { border-color: var(--primary-color); background: var(--item-hover-bg, rgba(128,128,128,.18)); }
         .ft-daily-no { width: 18px; text-align: center; font-size: .72rem; color: var(--text-secondary-color, #999); flex-shrink: 0; font-variant-numeric: tabular-nums; }
         .ft-daily-cover { position: relative; width: 38px; height: 38px; border-radius: 9px; overflow: hidden; flex-shrink: 0; background: linear-gradient(135deg, rgba(139,107,255,.35), rgba(76,201,240,.25)); display: flex; align-items: center; justify-content: center; color: #fff; font-size: .8rem; }
@@ -102,8 +128,8 @@ function ensureStyle() {
         .ft-daily-cover img.is-broken { display: none; }
         .ft-daily-meta { flex: 1; min-width: 0; overflow: hidden; }
         .ft-daily-name { display: block; font-size: .84rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .ft-daily-artist { display: block; font-size: .7rem; color: var(--text-secondary-color, #999); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
-        .ft-daily-dur { flex-shrink: 0; font-size: .7rem; color: var(--text-secondary-color, #999); font-variant-numeric: tabular-nums; }
+        .ft-daily-artist { display: block; font-size: .7rem; color: var(--row-sub-text, #999); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+        .ft-daily-dur { flex-shrink: 0; font-size: .7rem; color: var(--row-sub-text, #999); font-variant-numeric: tabular-nums; }
         .ft-daily-loading { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 34px 10px; color: var(--text-secondary-color, #999); font-size: .82rem; text-align: center; }
         .ft-daily-loading i { font-size: 1.5rem; color: var(--primary-color); animation: ftSpin 1.1s linear infinite; }
         @keyframes ftSpin { to { transform: rotate(360deg); } }
@@ -212,7 +238,7 @@ function roundRectPath(ctx, x, y, w, h, r) {
 
 const STATS_STORAGE_KEY = "rashfordListenStats.v1";
 const STATS_MAX_DAYS = 60;
-const STATS_MAX_RECENT = 20;
+const STATS_MAX_RECENT = 600;
 const STATS_MAX_SONGS = 150;
 
 function dateKeyOf(d) {
@@ -605,6 +631,21 @@ function historySongOf(state, item) {
     return song;
 }
 
+/** 供发现页「最近常听」使用：返回最近播放的可播放歌曲对象（含封面） */
+export function getRecentSongs(state, limit = 12) {
+    try {
+        flushStats();
+        const stats = getStats();
+        return (stats.recent || [])
+            .filter((r) => r && r.name)
+            .slice(0, Math.max(1, limit))
+            .map((r) => historySongOf(state, r))
+            .filter(Boolean);
+    } catch (_) {
+        return [];
+    }
+}
+
 export function openListenHistory({ state, dom, onPlay }) {
     ensureStyle();
     flushStats();
@@ -675,7 +716,7 @@ export function openListenHistory({ state, dom, onPlay }) {
 
 /* ─────────────────────────── 场景电台 ─────────────────────────── */
 
-const SCENES = [
+export const SCENES = [
     { id: "night", img: "assets/scenes/night.jpg", name: "深夜", desc: "治愈 · 晚安", keyword: "治愈 晚安" },
     { id: "commute", img: "assets/scenes/commute.jpg", name: "通勤", desc: "轻快 · 流行", keyword: "轻快 流行" },
     { id: "focus", img: "assets/scenes/focus.jpg", name: "专注", desc: "纯音乐 · 钢琴", keyword: "纯音乐 钢琴" },
@@ -757,7 +798,7 @@ function writeDailyCache(songs) {
     try { localStorage.setItem(DAILY_REC_KEY, JSON.stringify({ date: todayKeyOf(), songs })); } catch (_) { /* ignore */ }
 }
 
-async function buildDailyRecommendations(state) {
+export async function buildDailyRecommendations(state) {
     const owned = new Set();
     [...(state.playlistSongs || []), ...(state.favoriteSongs || [])].forEach((s) => {
         const k = trackKeyOf(s);
@@ -1076,6 +1117,225 @@ export function openBlindBox({ state, dom, onPick, notify }) {
 
 /* ─────────────────────────── 初始化 ─────────────────────────── */
 
+/* ─────────────────────────── 猜歌挑战 ─────────────────────────── */
+const GUESS_KEY = "rashfordGuessBest.v1";
+let guessAudio = null;
+
+function guessStopAudio() {
+    if (guessAudio) {
+        try { guessAudio.pause(); guessAudio.src = ""; } catch (_) { /* 忽略 */ }
+        guessAudio = null;
+    }
+}
+
+function guessPool(state) {
+    const seen = new Set();
+    const pool = [];
+    [...(state.favoriteSongs || []), ...(state.playlistSongs || [])].forEach((s) => {
+        if (!s || !s.name || !(s.id || s.url_id)) return;
+        const k = String(s.id || s.url_id);
+        if (seen.has(k)) return;
+        seen.add(k);
+        pool.push(s);
+    });
+    return pool;
+}
+
+const guessArtist = (s) => (Array.isArray(s.artist) ? s.artist.join(" / ") : (s.artist || ""));
+
+export function openGuessGame({ state, dom, notify }) {
+    ensureStyle();
+    const pool = guessPool(state);
+    if (pool.length < 8) {
+        if (notify) notify("歌太少啦——先收藏或攒够 8 首歌再来玩", "warning");
+        return;
+    }
+    guessStopAudio();
+    let best = 0;
+    try { best = Number(localStorage.getItem(GUESS_KEY) || 0) || 0; } catch (_) {}
+    let score = 0, round = 0, streak = 0, answered = true, current = null, snippetTimer = 0;
+
+    const { mask, close } = createModal("ftGuessModal", "🎯 猜歌挑战", `
+        <div class="ft-guess-top">
+            <span class="ft-guess-score" id="tgScore">得分 0</span>
+            <span class="ft-guess-streak" id="tgStreak">连对 0</span>
+            <span class="ft-guess-best">历史最高 ${best}</span>
+        </div>
+        <div class="ft-guess-stage" id="tgStage">准备中…</div>
+        <div class="ft-guess-options" id="tgOptions"></div>
+        <div class="ft-guess-actions">
+            <button type="button" class="ft-btn" id="tgMore"><i class="fas fa-forward"></i> 再听 10 秒</button>
+            <button type="button" class="ft-btn" id="tgNext"><i class="fas fa-rotate"></i> 跳过这题</button>
+        </div>`, () => { clearTimeout(snippetTimer); guessStopAudio(); }, "ft-modal--wide");
+
+    const stage = mask.querySelector("#tgStage");
+    const optionsEl = mask.querySelector("#tgOptions");
+    const scoreEl = mask.querySelector("#tgScore");
+    const streakEl = mask.querySelector("#tgStreak");
+    const moreBtn = mask.querySelector("#tgMore");
+
+    const saveBest = () => {
+        if (score > best) {
+            best = score;
+            try { localStorage.setItem(GUESS_KEY, String(best)); } catch (_) {}
+        }
+    };
+
+    const finishRound = (ok, gain) => {
+        answered = true;
+        clearTimeout(snippetTimer);
+        guessStopAudio();
+        optionsEl.querySelectorAll(".ft-guess-opt").forEach((b) => {
+            b.disabled = true;
+            if (b.dataset.name === current.name) b.classList.add("is-right");
+        });
+        if (ok) {
+            score += gain; streak += 1;
+            stage.innerHTML = `✅ 答对 +${gain}！<b>${esc(current.name)}</b> — ${esc(guessArtist(current))}`;
+            saveBest();
+        } else {
+            streak = 0;
+            stage.innerHTML = `❌ 答错了，答案是 <b>${esc(current.name)}</b> — ${esc(guessArtist(current))}`;
+        }
+        scoreEl.textContent = `得分 ${score}`;
+        streakEl.textContent = `连对 ${streak}`;
+        setTimeout(nextRound, 1700);
+    };
+
+    const nextRound = async () => {
+        round += 1;
+        answered = false;
+        moreBtn.disabled = false;
+        moreBtn.querySelector("span, i") && (moreBtn.innerHTML = '<i class="fas fa-forward"></i> 再听 10 秒');
+        optionsEl.innerHTML = "";
+        stage.textContent = `第 ${round} 轮 · 正在取歌…`;
+        current = pool[Math.floor(Math.random() * pool.length)];
+        let data = null;
+        try { data = await API.fetchJson(API.getSongUrl(current, "128")); } catch (_) {}
+        if (!data || !data.url) { nextRound(); return; }
+        if (answered) return;   // 取歌期间被跳过/关闭
+        guessStopAudio();
+        guessAudio = new Audio(data.url);
+        guessAudio.preload = "auto";
+        guessAudio.volume = 0.85;
+        const dur = Number(current.duration) || 0;
+        const startAt = dur > 40 ? 15 + Math.random() * Math.min(dur - 55, 90) : 2;
+        guessAudio.addEventListener("loadedmetadata", () => {
+            try { guessAudio.currentTime = Math.min(startAt, Math.max(0, (guessAudio.duration || startAt + 14) - 12)); } catch (_) {}
+        });
+        guessAudio.addEventListener("canplay", () => { guessAudio && guessAudio.play().catch(() => {}); }, { once: true });
+        guessAudio.addEventListener("error", () => { if (!answered) nextRound(); });
+        const decoys = pool.filter((s) => s.name !== current.name)
+            .sort(() => Math.random() - 0.5).slice(0, 3).map((s) => s.name);
+        const opts = [...decoys, current.name].sort(() => Math.random() - 0.5);
+        optionsEl.innerHTML = opts.map((o) => `<button type="button" class="ft-guess-opt" data-name="${esc(o)}">${esc(o)}</button>`).join("");
+        optionsEl.querySelectorAll(".ft-guess-opt").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                if (answered) return;
+                finishRound(btn.dataset.name === current.name, moreBtn.disabled ? 5 : 10);
+            });
+        });
+        stage.textContent = `第 ${round} 轮 · 听片段，猜是哪首！`;
+        clearTimeout(snippetTimer);
+        snippetTimer = setTimeout(() => { if (!answered) finishRound(false, 0); }, 12000);
+    };
+
+    moreBtn.addEventListener("click", () => {
+        if (answered || moreBtn.disabled) return;
+        moreBtn.disabled = true;
+        moreBtn.innerHTML = '<i class="fas fa-forward"></i> 已加时';
+        clearTimeout(snippetTimer);
+        snippetTimer = setTimeout(() => { if (!answered) finishRound(false, 0); }, 10000);
+    });
+    mask.querySelector("#tgNext").addEventListener("click", () => {
+        if (!answered) finishRound(false, 0);
+    });
+    nextRound();
+}
+
+/* ─────────────────────────── 听歌成就 ─────────────────────────── */
+const ACH_KEY = "rashfordAchievements.v1";
+
+function achDataOf(state) {
+    const stats = getStats();
+    const days = Object.keys(stats.days || {}).sort();
+    let streakDays = 0;
+    if (days.length) {
+        const today = new Date();
+        const key = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        const set = new Set(days);
+        let cursor = new Date(today);
+        if (!set.has(key(cursor))) cursor = new Date(today.getTime() - 86400000);
+        while (set.has(key(cursor))) { streakDays += 1; cursor = new Date(cursor.getTime() - 86400000); }
+    }
+    let maxSong = 0, maxArtist = 0, night = false, early = false;
+    Object.values(stats.songs || {}).forEach((s) => { maxSong = Math.max(maxSong, Number(s.count) || 0); });
+    Object.values(stats.artists || {}).forEach((a) => { maxArtist = Math.max(maxArtist, Number((a && a.count) || a) || 0); });
+    (stats.recent || []).forEach((r) => {
+        const h = new Date(Number(r.time) || 0).getHours();
+        if (h >= 0 && h < 5) night = true;
+        if (h >= 5 && h < 7) early = true;
+    });
+    return {
+        totalPlays: Number(stats.totalPlays) || 0,
+        hours: (Number(stats.totalSec) || 0) / 3600,
+        daysCount: days.length,
+        streakDays,
+        favCount: (state.favoriteSongs || []).length,
+        plCount: (state.playlistSongs || []).length,
+        maxSong, maxArtist, night, early,
+    };
+}
+
+const ACHIEVEMENTS = [
+    { id: "first", icon: "🎵", name: "初来乍到", desc: "完成第一次播放", need: 1, val: (d) => d.totalPlays },
+    { id: "p100", icon: "🎧", name: "小有所闻", desc: "累计播放 100 次", need: 100, val: (d) => d.totalPlays },
+    { id: "p500", icon: "💿", name: "百炼听家", desc: "累计播放 500 次", need: 500, val: (d) => d.totalPlays },
+    { id: "h10", icon: "⏱", name: "耳朵富翁", desc: "累计收听 10 小时", need: 10, val: (d) => Math.floor(d.hours) },
+    { id: "h50", icon: "🕰", name: "时间收藏家", desc: "累计收听 50 小时", need: 50, val: (d) => Math.floor(d.hours) },
+    { id: "d7", icon: "🔥", name: "七日之约", desc: "连续 7 天有收听", need: 7, val: (d) => d.streakDays },
+    { id: "d30", icon: "📅", name: "月度陪伴", desc: "连续 30 天有收听", need: 30, val: (d) => d.streakDays },
+    { id: "fav50", icon: "❤️", name: "收藏达人", desc: "收藏 50 首歌", need: 50, val: (d) => d.favCount },
+    { id: "fav150", icon: "💚", name: "曲库囤货王", desc: "收藏 150 首歌", need: 150, val: (d) => d.favCount },
+    { id: "one20", icon: "🔁", name: "单曲循环狂", desc: "同一首歌听 20 次", need: 20, val: (d) => d.maxSong },
+    { id: "fan30", icon: "🌟", name: "歌手铁粉", desc: "同一歌手听 30 次", need: 30, val: (d) => d.maxArtist },
+    { id: "night", icon: "🌌", name: "深夜陪伴", desc: "凌晨 0-5 点听过歌", need: 1, val: (d) => (d.night ? 1 : 0) },
+    { id: "early", icon: "🌤", name: "早起鸟", desc: "清晨 5-7 点听过歌", need: 1, val: (d) => (d.early ? 1 : 0) },
+];
+
+export function openAchievements({ state, dom, notify }) {
+    ensureStyle();
+    const d = achDataOf(state);
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(ACH_KEY) || "{}") || {}; } catch (_) { saved = {}; }
+    const fresh = [];
+    ACHIEVEMENTS.forEach((a) => {
+        if (!saved[a.id] && a.val(d) >= a.need) {
+            saved[a.id] = Date.now();
+            fresh.push(a);
+        }
+    });
+    try { localStorage.setItem(ACH_KEY, JSON.stringify(saved)); } catch (_) {}
+    if (fresh.length && notify) notify(`🏆 解锁成就：${fresh.map((a) => a.name).join("、")}`, "success");
+
+    const cards = ACHIEVEMENTS.map((a) => {
+        const done = Boolean(saved[a.id]);
+        const v = Math.min(a.val(d), a.need);
+        const pct = Math.round((v / a.need) * 100);
+        return `<div class="ft-ach-card${done ? " is-done" : ""}">
+            <span class="ft-ach-icon">${done ? a.icon : "🔒"}</span>
+            <span class="ft-ach-name">${esc(a.name)}</span>
+            <span class="ft-ach-desc">${esc(a.desc)}</span>
+            <span class="ft-ach-bar"><i style="width:${pct}%"></i></span>
+            <span class="ft-ach-prog">${done ? new Date(saved[a.id]).toLocaleDateString("zh-CN") + " 解锁" : `${v} / ${a.need}`}</span>
+        </div>`;
+    }).join("");
+    const doneCount = ACHIEVEMENTS.filter((a) => saved[a.id]).length;
+    createModal("ftAchModal", "🏆 听歌成就", `
+        <div class="ft-status">已解锁 ${doneCount} / ${ACHIEVEMENTS.length}</div>
+        <div class="ft-ach-grid">${cards}</div>`, null, "ft-modal--wide");
+}
+
 export function initFunTools({ state, dom }) {
     // 听歌统计：每秒累计一次播放时长，识别切歌即记一次播放
     if (!statsTracker) {
@@ -1101,7 +1361,7 @@ export function initFunTools({ state, dom }) {
 
 const SHORTCUT_ROWS = [
     ["空格", "播放 / 暂停"],
-    ["← / →", "上一首 / 下一首"],
+    ["← / →", "轻按上一首/下一首 · 长按快退/快进"],
     ["↑ / ↓", "音量 ±5%"],
     ["L", "全屏歌词（再按或 Esc 退出）"],
     ["F", "浏览器页面全屏"],
@@ -1175,7 +1435,7 @@ function sleepAfterSongTick() {
     if (Number.isFinite(a.duration) && a.duration > 0 && a.duration - a.currentTime <= 0.35) {
         a.pause();
         a.currentTime = 0;
-        if (sleepState.notify) sleepState.notify("🌙 已按约定播完当前歌曲并暂停", "success");
+        if (sleepState.notify) sleepState.notify("⏰ 已按约定播完当前歌曲并暂停", "success");
         sleepState.afterSong = false;
         a.removeEventListener("timeupdate", sleepAfterSongTick);
         updateSleepButton();
@@ -1210,7 +1470,7 @@ function startSleep(minutes) {
             clearInterval(sleepState.timerId);
             sleepState.timerId = null;
             fadeOutPause(a, () => {
-                if (sleepState.notify) sleepState.notify("🌙 睡眠定时时间到，已暂停播放", "success");
+                if (sleepState.notify) sleepState.notify("⏰ 睡眠定时时间到，已暂停播放", "success");
                 stopSleep();
             });
             return;
@@ -1252,9 +1512,10 @@ export function toggleSleepTimer({ state, dom, showNotification, button }) {
         <div class="ft-sleep-status" id="ftSleepStatus">${sleepStatusText()}</div>
         <div class="ft-actions"><button type="button" class="ft-btn" id="ftSleepStop"><i class="fas fa-circle-stop"></i> 停止定时</button></div>`;
 
-    const { close } = createModal("ftSleepModal", "🌙 睡眠定时", body, null);
+    const { mask, close } = createModal("ftSleepModal", "⏰ 睡眠定时", body, null);
     void close;
     bindSleepModal();
+    anchorSleepPopover(mask, button || sleepState.button);
     function bindSleepModal() {
         const mask = document.getElementById("ftSleepModal");
         if (!mask) return;
@@ -1292,6 +1553,28 @@ export function toggleSleepTimer({ state, dom, showNotification, button }) {
     }
 }
 
+/* 睡眠定时面板：不再居中弹窗，改为在触发按钮右侧弹出气泡面板（放不下自动翻到左侧） */
+function anchorSleepPopover(mask, button) {
+    if (!mask || !button || typeof button.getBoundingClientRect !== "function") return;
+    const rect = button.getBoundingClientRect();
+    if (!rect.width) return;
+    const modal = mask.querySelector(".ft-modal");
+    if (!modal) return;
+    mask.classList.add("ft-mask--popover");
+    requestAnimationFrame(() => {
+        const pw = modal.offsetWidth;
+        const ph = modal.offsetHeight;
+        let left = rect.right + 12;
+        if (left + pw > window.innerWidth - 10) left = Math.max(10, rect.left - pw - 12);
+        let top = rect.bottom - ph - 6;
+        if (top < 10) top = Math.min(window.innerHeight - ph - 10, rect.bottom + 12);
+        modal.style.position = "fixed";
+        modal.style.left = `${left}px`;
+        modal.style.top = `${Math.max(10, top)}px`;
+        modal.style.margin = "0";
+    });
+}
+
 /* 追加样式（快捷键面板 + 睡眠定时） */
 let style2Injected = false;
 function ensureStyle2() {
@@ -1309,6 +1592,25 @@ function ensureStyle2() {
         .ft-sleep-custom input { width: 74px; padding: 7px 9px; border-radius: 9px; border: 1px solid var(--apple-glass-border, rgba(255,255,255,.16)); background: var(--component-bg, rgba(128,128,128,.12)); color: var(--text-color, #fff); font-size: .85rem; }
         .ft-sleep-song { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: .84rem; color: var(--text-secondary-color, #aaa); margin-bottom: 12px; cursor: pointer; }
         .ft-sleep-status { text-align: center; font-size: .84rem; font-weight: 700; color: var(--primary-color); min-height: 20px; }
+        /* 气泡弹层：底色直接由主题变量合成（跟随气泡/色板变色），仅比页面背景更实一点点 */
+        .ft-mask--popover { background: rgba(0,0,0,.18); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+        .ft-mask--popover .ft-modal {
+            width: min(352px, 84vw);
+            background-color: color-mix(in srgb, var(--palette-accent, #1abc9c) 8%, rgba(246, 248, 252, 0.93));
+            background-image: radial-gradient(130% 90% at 16% -10%, rgba(255,255,255,.55), rgba(255,255,255,.16) 42%, transparent 62%);
+            backdrop-filter: blur(14px) saturate(1.25);
+            -webkit-backdrop-filter: blur(14px) saturate(1.25);
+            border: 1px solid color-mix(in srgb, var(--palette-accent, #1abc9c) 22%, rgba(255,255,255,.6));
+            box-shadow: 0 22px 56px color-mix(in srgb, var(--palette-accent, #1abc9c) 18%, rgba(20,26,40,.20)), inset 0 1px 0 rgba(255,255,255,.7);
+            animation: ftPopUp .2s cubic-bezier(.16,1,.3,1);
+        }
+        body.dark-mode .ft-mask--popover .ft-modal {
+            background-color: color-mix(in srgb, var(--palette-accent, #34d1b6) 10%, rgba(22, 26, 34, 0.92));
+            background-image: radial-gradient(130% 90% at 16% -10%, rgba(255,255,255,.12), rgba(255,255,255,.04) 45%, transparent 65%);
+            border-color: color-mix(in srgb, var(--palette-accent, #34d1b6) 30%, rgba(255,255,255,.16));
+            box-shadow: 0 22px 56px color-mix(in srgb, var(--palette-accent, #34d1b6) 14%, rgba(0,0,0,.5)), inset 0 1px 0 rgba(255,255,255,.14);
+        }
+        @keyframes ftPopUp { from { opacity: 0; transform: translateY(8px) scale(.97); } to { opacity: 1; transform: none; } }
 
         /* 心动电台 */
         .ft-heart-seeds { display: flex; flex-direction: column; gap: 9px; margin-bottom: 12px; }

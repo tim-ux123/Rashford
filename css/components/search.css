@@ -1294,8 +1294,9 @@ body.mobile-view .search-result-cover {
 /* ─── 搜索页底部迷你播放条 ──────────────────────────────────────────────── */
 .search-mini-player {
     display: none;
-    align-items: center;
-    gap: 12px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
     flex-shrink: 0;
     position: relative;
     margin: 8px -18px 0;
@@ -1308,22 +1309,37 @@ body.mobile-view .search-result-cover {
     display: flex;
 }
 
-.smp-progress {
-    position: absolute;
-    top: -1px;
-    left: 0;
-    right: 0;
-    height: 3px;
-    background: rgba(127, 127, 127, 0.18);
-    overflow: hidden;
+.smp-main-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
 }
 
-.smp-progress-fill {
-    height: 100%;
-    width: 0%;
-    background: var(--primary-color);
-    border-radius: 0 3px 3px 0;
-    transition: width 0.25s linear;
+/* 与主页一致的进度条：6px 轨道 + 白色圆点滑块（沿用全局 input[type=range] 滑块样式），可拖动跳转 */
+.smp-progress-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+}
+
+.smp-progress-row .smp-time {
+    font-variant-numeric: tabular-nums;
+    font-size: 0.78em;
+    color: var(--text-secondary-color);
+    white-space: nowrap;
+    min-width: 34px;
+    text-align: center;
+}
+
+.smp-progress-row .smp-progress-bar {
+    flex: 1;
+    height: 6px;
+    border-radius: 999px;
+    background: linear-gradient(to right, var(--primary-color) 0%, var(--primary-color) var(--progress, 0%), rgba(255, 255, 255, 0.4) var(--progress, 0%), rgba(255, 255, 255, 0.15) 100%);
+    cursor: pointer;
+    transition: background 0.2s ease;
 }
 
 .smp-cover {

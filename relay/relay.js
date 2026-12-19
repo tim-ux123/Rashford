@@ -336,6 +336,7 @@ async function kuwoFastFetch(types, p) {
           lyric_id: rid,
           source: 'kuwo',
           pic: '',
+          artist_id: String(s.ARTISTID || ''),
           duration: (Number(s.DURATION) || 0) * 1000,
           from: 'music.gdstudio.xyz',
         };
@@ -369,6 +370,106 @@ async function kuwoFastFetch(types, p) {
         return `[${String(m).padStart(2, '0')}:${sec.toFixed(2).padStart(5, '0')}]${it.lineLyric || ''}`;
       }).join('\n');
       return JSON.stringify({ lyric: lines });
+    }
+  } catch { /* 失败回落慢速链路 */ }
+  return null;
+}
+
+/* QQ音乐官方接口直连快路径（搜索/歌词/封面匿名可用；音频 vkey 已收紧需登录，
+   url 返回 null 交给前端跨源兜底换源播放） */
+const QQ_HEADERS = {
+  'User-Agent': UA,
+  Referer: 'https://y.qq.com/',
+  Origin: 'https://y.qq.com',
+};
+function qqClean(s) { return decodeHtmlEntities(String(s || '').replace(/<[^>]+>/g, '')).trim(); }
+function qqPic(albummid) { return `https://y.gtimg.cn/music/photo_new/T002R300x300M000${albummid}.jpg`; }
+
+async function tencentFastFetch(types, p) {
+  try {
+    if (types === 'search') {
+      const name = p.get('name') || '';
+      if (!name) return null;
+      const count = Math.min(Math.max(parseInt(p.get('count') || '20', 10) || 20, 1), 30);
+      const pages = Math.max(parseInt(p.get('pages') || '1', 10) || 1, 1);
+      const r = await fetch(`https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&p=${pages}&n=${count}&w=${encodeURIComponent(name)}&g_tk=5381`, { headers: QQ_HEADERS, signal: AbortSignal.timeout(8000) });
+      if (!r.ok) return null;
+      const j = await r.json();
+      const list = j && j.code === 0 && j.data && j.data.song && Array.isArray(j.data.song.list) ? j.data.song.list : null;
+      if (!list) return null;
+      const mapped = list.map((s) => ({
+        id: s.songmid,
+        name: qqClean(s.songname),
+        artist: Array.isArray(s.singer) ? s.singer.map((x) => qqClean(x && x.name)).filter(Boolean) : [],
+        album: qqClean(s.albumname),
+        pic_id: s.albummid || '',
+        url_id: s.songmid,
+        lyric_id: s.songmid,
+        source: 'tencent',
+        pic: s.albummid ? qqPic(s.albummid) : '',
+        duration: (Number(s.interval) || 0) * 1000,
+        from: 'y.qq.com',
+      })).filter((x) => x.id && x.name);
+      return JSON.stringify(mapped);
+    }
+    if (types === 'lyric') {
+      const mid = String(p.get('id') || '');
+      if (!/^[0-9A-Za-z]{10,20}$/.test(mid)) return null;
+      const r = await fetch(`https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${mid}&g_tk=5381&format=json&nobase64=1`, { headers: QQ_HEADERS, signal: AbortSignal.timeout(8000) });
+      if (!r.ok) return null;
+      let text = (await r.text()).trim();
+      const jm = /^tryContent\((\{[\s\S]*\})\)\s*$/.exec(text);
+      if (jm) text = jm[1];
+      const j = JSON.parse(text);
+      const lyric = (j && j.lyric) || '';
+      return lyric ? JSON.stringify({ lyric }) : null;
+    }
+    if (types === 'pic') {
+      const albummid = String(p.get('id') || '');
+      if (!/^[0-9A-Za-z]{10,20}$/.test(albummid)) return null;
+      return JSON.stringify({ url: qqPic(albummid) });
+    }
+    // QQ 巅峰榜（26=热歌榜/62=飙升榜/27=新歌榜）：解析榜单页 SSR 数据，匿名可用
+    if (types === 'board') {
+      const boardId = String(p.get('id') || '26').replace(/[^0-9]/g, '') || '26';
+      const r = await fetch(`https://y.qq.com/n/ryqq/toplist/${boardId}`, { headers: { 'User-Agent': UA, Referer: 'https://y.qq.com/' }, signal: AbortSignal.timeout(12000) });
+      if (!r.ok) return null;
+      const html = await r.text();
+      const m = /window\.__INITIAL_DATA__\s*=\s*(\{[\s\S]*?\});window\.__CRITICAL_DATA__/.exec(html)
+        || /window\.__INITIAL_DATA__\s*=\s*(\{[\s\S]*\})\s*</.exec(html);
+      if (!m) return null;
+      let j = null;
+      // SSR 数据含裸 undefined 字面量（如 *_hilight:undefined），非合法 JSON，先替换再解析
+      try { j = JSON.parse(m[1].replace(/\bundefined\b/g, "null")); } catch { return null; }
+      // 页面数据结构可能随版本调整：在 JSON 树中收集所有"带 rank+title 的歌曲数组"，取最大的（真榜 100 首，推荐位仅 20 首）
+      let best = [];
+      const findSongArr = (obj, depth) => {
+        if (!obj || typeof obj !== 'object' || depth > 6) return;
+        for (const v of Object.values(obj)) {
+          if (Array.isArray(v) && v.length > best.length && v[0] && typeof v[0] === 'object' && 'rank' in v[0] && ('title' in v[0] || 'songname' in v[0])) best = v;
+        }
+        for (const v of Object.values(obj)) findSongArr(v, depth + 1);
+      };
+      findSongArr(j, 0);
+      const songs = best;
+      if (!songs.length) return null;
+      const boardTitle = boardId === '62' ? 'QQ音乐飙升榜' : boardId === '27' ? 'QQ音乐新歌榜' : 'QQ音乐热歌榜';
+      return JSON.stringify({
+        name: boardTitle,
+        period: '',
+        list: songs.slice(0, 60).map((s) => {
+          const albumMid = s.albumMid || s.albummid || s.album_mid || '';
+          const artistRaw = s.singerName || (Array.isArray(s.singer) ? s.singer.map((x) => x && x.name).join("/") : (s.singer || ""));
+          return {
+            rank: Number(s.rank) || 0,
+            songId: s.songId || s.id || 0,
+            albumMid,
+            name: qqClean(s.title || s.songname || s.songname_display || ""),
+            artist: qqClean(artistRaw).split(/[/\\]/).map((x) => x.trim()).filter(Boolean),
+            pic: albumMid ? qqPic(albumMid) : (s.cover || ""),
+          };
+        }).filter((x) => x.name),
+      });
     }
   } catch { /* 失败回落慢速链路 */ }
   return null;
@@ -777,9 +878,10 @@ async function neteaseFastFetch(query) {
   const types = p.get('types');
   const source = p.get('source') || 'netease';
   if (source === 'kuwo') return await kuwoFastFetch(types, p);
+  if (source === 'tencent') return await tencentFastFetch(types, p);
   if (source === 'bilibili') return await bilibiliFastFetch(types, p);
   if (source !== 'netease') return null;
-  if (!['lyric', 'url', 'pic', 'search', 'playlist', 'artist'].includes(types)) return null;
+  if (!['lyric', 'url', 'pic', 'search', 'playlist', 'playlist_top', 'artist'].includes(types)) return null;
   const headers = {
     'User-Agent': UA,
     'Referer': 'https://music.163.com/',
@@ -936,7 +1038,34 @@ async function neteaseFastFetch(query) {
       if (isNeteaseBlocked(j)) { markNeteaseBlocked(); return null; }
       if (!j || !j.playlist) return null;
       const tracks = Array.isArray(j.playlist.tracks) ? j.playlist.tracks : [];
-      return JSON.stringify({ playlist: { tracks: tracks.slice(offset, offset + limit) } });
+      // 透传歌单元信息（名称/封面/播放量），供发现页歌单卡片使用
+      return JSON.stringify({ playlist: {
+        name: j.playlist.name || '',
+        coverImgUrl: j.playlist.coverImgUrl || '',
+        playCount: Number(j.playlist.playCount) || 0,
+        trackCount: Number(j.playlist.trackCount) || tracks.length,
+        tracks: tracks.slice(offset, offset + limit)
+      } });
+    }
+    if (types === 'playlist_top') {
+      const cat = String(p.get('cat') || '热门').slice(0, 12);
+      const order = ['hot', 'new'].includes(p.get('order')) ? p.get('order') : 'hot';
+      const page = Math.max(0, Math.min(9, parseInt(p.get('page') || '0', 10) || 0));
+      const url = `https://music.163.com/api/playlist/list?cat=${encodeURIComponent(cat)}&order=${order}&page=${page}&pagesize=50`;
+      const r = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+      if (!r.ok) return null;
+      const j = await r.json();
+      if (isNeteaseBlocked(j)) { markNeteaseBlocked(); return null; }
+      const list = Array.isArray(j.featuredPlaylists) ? j.featuredPlaylists : (Array.isArray(j.playlists) ? j.playlists : []);
+      return JSON.stringify({ playlists: list.map((pl) => ({
+        id: pl.id,
+        name: pl.name || '',
+        coverImgUrl: pl.coverImgUrl || '',
+        playCount: Number(pl.playCount) || 0,
+        trackCount: Number(pl.trackCount) || 0,
+        tags: Array.isArray(pl.tags) ? pl.tags : [],
+        description: pl.description || ''
+      })) });
     }
     const id = p.get('id');
     if (!id || !/^\d+$/.test(String(id))) return null; // 仅纯数字网易云 ID
@@ -1037,6 +1166,13 @@ async function apiFetchUpstream(normalized) {
     setApiCache(normalized, fast);
     return { from: 'FAST', text: fast };
   }
+
+  // 酷我封面死路由：gdstudio 的 kuwo pic 中转实测长期 12s+ 超时/502，
+  // 直接快速失败（封面由前端跨源反查网易云补齐），不再挂浏览器中转 20s
+  try {
+    const dp = new URLSearchParams(normalized);
+    if (dp.get('types') === 'pic' && dp.get('source') === 'kuwo') return null;
+  } catch { /* ignore */ }
 
   // gdstudio 已知不可用（熔断中）：直接快速失败，别让客户端干等
   if (Date.now() < gdstudioDownUntil) return null;

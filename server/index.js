@@ -135,9 +135,10 @@ app.get('/warm', async (req, res) => {
 app.use(express.static(ROOT_DIR, {
   index: false,          // 不自动提供 index.html（由认证中间件控制）
   dotfiles: 'ignore',    // 拒绝访问 .env, .git 等隐藏文件
-  // 前端更新频繁：禁止浏览器/Cloudflare 缓存静态 JS/CSS，保证刷新即生效
+  // 前端更新频繁：用 no-cache（协商缓存）替代 no-store，刷新仍保证拿到最新内容，
+  // 但未变更的 JS/CSS 走 304 空响应，避免每次刷新重传全部资源
   setHeaders: (res) => {
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
   },
 }));
 

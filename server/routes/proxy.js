@@ -111,6 +111,20 @@ async function proxyApiRequest(reqUrl, req, res) {
   // ── Cache MISS：请求上游 ────────────────────────────────────────────────────
   console.log(`[Cache MISS] Fetching from upstream: ${reqUrl}`);
 
+  // 上游失败/报错时回吐过期缓存：重复搜索不再被上游抖动拖住
+  const staleEntry = bypassCache ? null : cache.getStale(cacheKey);
+  const serveStale = (reason) => {
+    if (!staleEntry) return false;
+    console.log(`[Cache STALE] ${reqUrl} (${reason})`);
+    res.setHeader('Content-Type', staleEntry.contentType || 'application/json');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('X-Cache-Status', 'STALE');
+    res.setHeader('Access-Control-Expose-Headers', 'X-Cache-Status');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(staleEntry.body);
+    return true;
+  };
+
   let upstream;
   let responseText;
   let contentType;
@@ -141,12 +155,14 @@ async function proxyApiRequest(reqUrl, req, res) {
       // 若出现重定向（如未授权重定向到登录页），说明认证异常，禁止将 HTML 作为 JSON 返回
       if (upstream.status >= 300 && upstream.status < 400) {
         console.error('[Proxy API via Wrangler] Upstream returned redirect status:', upstream.status);
+        if (serveStale('upstream redirect')) return;
         return res.status(502).send('Internal auth proxy redirect error');
       }
       responseText = await upstream.text();
       contentType = upstream.headers.get('content-type') || 'application/json; charset=utf-8';
     } catch (err) {
       console.error('[Proxy API via Wrangler fetch]', err);
+      if (serveStale('wrangler fetch error')) return;
       return res.status(502).send('Upstream proxy error');
     }
   } else {
@@ -172,6 +188,7 @@ async function proxyApiRequest(reqUrl, req, res) {
       contentType = upstream.headers.get('content-type') || 'application/json; charset=utf-8';
     } catch (err) {
       console.error('[Proxy API fetch]', err);
+      if (serveStale('upstream fetch error')) return;
       return res.status(502).send('Upstream error');
     }
   }
@@ -180,6 +197,7 @@ async function proxyApiRequest(reqUrl, req, res) {
   const isSearch = parsedReq.searchParams.get('types') === 'search';
   const isEmptyResult = responseText.trim() === '[]';
   const isError = responseText.includes('"error"') || responseText.includes('"status":0');
+  if (isError && serveStale('upstream error body')) return;
 
   let shouldCache = upstream.status === 200 && !isError && !bypassCache;
   if (isSearch && isEmptyResult) shouldCache = false;

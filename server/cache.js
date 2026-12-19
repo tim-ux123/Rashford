@@ -41,11 +41,23 @@ class SimpleCache {
     return value;
   }
 
-  /** 清理过期条目 */
+  /**
+   * 读取已过期但未清理的缓存（上游失败时兜底回吐，避免重复请求挂死）
+   * @param {string} key
+   * @returns {{ body: Buffer|string, contentType: string } | null}
+   */
+  getStale(key) {
+    const entry = this._map.get(key);
+    if (!entry) return null;
+    const { expires, ...value } = entry;
+    return value;
+  }
+
+  /** 清理条目：过期超过 1 小时才删（过期 1 小时内的保留给 getStale 兜底回吐） */
   _cleanup() {
     const now = Date.now();
     for (const [key, entry] of this._map) {
-      if (now > entry.expires) this._map.delete(key);
+      if (now > entry.expires + 3600 * 1000) this._map.delete(key);
     }
   }
 }

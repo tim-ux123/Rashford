@@ -3,8 +3,8 @@
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.38);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -336,9 +336,9 @@
 .modal-content.radar-modal-content {
     width: min(580px, 94%);
     max-height: 86vh;
-    background: rgba(255, 255, 255, 0.9);
-    backdrop-filter: blur(36px) saturate(190%);
-    -webkit-backdrop-filter: blur(36px) saturate(190%);
+    background: var(--container-bg, rgba(255, 255, 255, 0.28));
+    backdrop-filter: var(--apple-glass-blur);
+    -webkit-backdrop-filter: var(--apple-glass-blur);
     border: 1px solid var(--apple-glass-border);
     border-top: 1px solid var(--apple-glass-border-top);
     border-radius: 22px;
@@ -352,9 +352,10 @@
 }
 
 .dark-mode .modal-content.radar-modal-content {
-    background: rgba(30, 34, 42, 0.92);
-    border-color: rgba(255, 255, 255, 0.12);
-    box-shadow: 0 32px 72px -16px rgba(0, 0, 0, 0.7), 0 0 1px 1px rgba(255, 255, 255, 0.08) inset;
+    background: var(--container-bg);
+    border-color: var(--apple-glass-border);
+    border-top-color: var(--apple-glass-border-top);
+    box-shadow: 0 32px 72px -16px rgba(0, 0, 0, 0.7), 0 0 1px 1px rgba(255, 255, 255, 0.1) inset;
 }
 
 .modal-overlay.show .modal-content.radar-modal-content {
@@ -669,4 +670,149 @@ body.mobile-view .radar-modal-body {
 
 body.mobile-view .radar-modal-subtitle {
     max-width: 70vw;
+}
+
+/* ==========================================================================
+   探索雷达 × 播放队列同款视觉：斑马纹行 / 46px 圆角封面 / 绿色圆形勾选 / 玻璃操作条
+   ========================================================================== */
+/* 行底色：与历史记录同款统一实底药丸（不再斑马纹交替，避免和背景糊在一起） */
+.radar-modal-body .radar-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 7px 10px;
+    margin-bottom: 4px;
+    border-radius: 10px;
+    border: none;
+    background: var(--row-pill-bg, rgba(128, 128, 128, 0.10));
+    transition: background 0.16s ease;
+    /* 拖选时禁止选中文字，避免出现蓝色选区覆盖歌名/歌手 */
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.radar-modal-body .radar-item:hover {
+    background: var(--item-hover-bg, rgba(128, 128, 128, 0.16));
+}
+
+.radar-modal-body .radar-item.is-selected {
+    background: rgba(49, 194, 124, 0.10);
+}
+
+/* 勾选框 → QQ 式绿色圆形 */
+.radar-modal-body .radar-item-check {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    flex-shrink: 0;
+    border-radius: 50%;
+    border: 1.5px solid var(--text-tertiary-color, #999);
+    background-color: transparent;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.radar-modal-body .radar-item-check:checked {
+    background-color: #31c27c;
+    border-color: #31c27c;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 13l4 4L19 7'/%3E%3C/svg%3E");
+    background-size: 12px;
+    background-position: center;
+    background-repeat: no-repeat;
+}
+
+.radar-modal-body .radar-item-cover {
+    width: 46px;
+    height: 46px;
+    min-width: 46px;
+    border-radius: 8px;
+    overflow: hidden;
+}
+
+.radar-modal-body .radar-item-cover img {
+    border-radius: 8px;
+}
+
+.radar-modal-body .radar-item-name {
+    font-size: 0.86rem;
+    font-weight: 600;
+    color: var(--text-color);
+}
+
+.radar-modal-body .radar-item-artist {
+    font-size: 0.72rem;
+    color: var(--row-sub-text, #8e8e93);
+}
+
+.radar-modal-body .radar-item-duration {
+    font-size: 0.68rem;
+    color: var(--row-sub-text, #8e8e93);
+    font-variant-numeric: tabular-nums;
+}
+
+/* 底部操作条：玻璃质感，主按钮用队列同款绿 */
+.radar-modal-footer {
+    background: color-mix(in srgb, var(--container-bg, rgba(128, 128, 128, 0.12)) 70%, transparent);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+}
+
+.radar-modal-btn.primary {
+    background: #31c27c;
+    border-color: #31c27c;
+    color: #fff;
+}
+
+.radar-modal-btn.primary:hover:not(:disabled) {
+    background: #2aa96c;
+    border-color: #2aa96c;
+}
+
+/* 弹窗面板材质统一：与播放队列抽屉完全相同的 --container-bg + --apple-glass-blur（见上方基础规则） */
+
+/* 勾选圈：默认隐藏，进入选择模式后才出现（行首最左侧绿色圆） */
+.radar-modal-body .radar-item-check {
+    display: none;
+}
+
+.radar-modal-body.radar-select-mode .radar-item-check {
+    display: block;
+}
+
+/* 多选小标：与播放队列批量收藏同款清单图标 */
+.radar-selectmode-btn {
+    width: 30px;
+    height: 30px;
+    flex-shrink: 0;
+    border-radius: 9px;
+    border: 1px solid var(--apple-glass-border, rgba(255, 255, 255, 0.14));
+    background: transparent;
+    color: var(--text-secondary-color, #8e8e93);
+    font-size: 13px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+
+.radar-selectmode-btn:hover {
+    background: var(--item-hover-bg, rgba(128, 128, 128, 0.14));
+    color: var(--text-color);
+}
+
+.radar-selectmode-btn.is-active {
+    color: #31c27c;
+    border-color: rgba(49, 194, 124, 0.5);
+    background: rgba(49, 194, 124, 0.12);
+}
+
+.radar-modal-body .radar-item-duration {
+    margin-left: auto;
+}
+
+.radar-modal-body .radar-item-check {
+    margin-left: 0;
 }

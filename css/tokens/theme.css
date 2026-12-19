@@ -13,11 +13,11 @@
     --bg-gradient-next: var(--bg-gradient);
 
     /* Apple 拟态材质系统 - 深度通透与发光描边 */
-    --container-bg: rgba(255, 255, 255, 0.28);
+    --container-bg: rgba(255, 255, 255, 0.18);
     --component-bg: rgba(255, 255, 255, 0.18);
     --apple-glass-border: rgba(255, 255, 255, 0.45);
     --apple-glass-border-top: rgba(255, 255, 255, 0.82);
-    --apple-glass-blur: blur(18px) saturate(160%);
+    --apple-glass-blur: blur(8px) saturate(150%);
     --container-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.14), 0 0 1px 1px rgba(255, 255, 255, 0.45) inset;
     --backdrop-blur: 16px;
 
@@ -34,6 +34,10 @@
     --item-hover-bg: rgba(16, 163, 127, 0.09);
     --item-current-bg: rgba(16, 163, 127, 0.18);
     --item-current-text: var(--text-color);
+    /* 弹窗列表行药丸底色：与播放队列同款半透明淡灰（不填白） */
+    --row-pill-bg: rgba(128, 128, 128, 0.13);
+    /* 行内小字（歌手/时长/日期）加深一档 */
+    --row-sub-text: rgba(38, 38, 46, 0.88);
     --border-color: rgba(255, 255, 255, 0.35);
 
     --lyrics-highlight-bg: rgba(16, 163, 127, 0.12);
@@ -58,7 +62,7 @@
 
     --bg-gradient: radial-gradient(circle at 20% 20%, #0d1e1c 0%, #071312 60%, #020606 100%);
 
-    --container-bg: rgba(18, 22, 28, 0.62);
+    --container-bg: rgba(18, 22, 28, 0.42);
     --component-bg: rgba(255, 255, 255, 0.05);
     --apple-glass-border: rgba(255, 255, 255, 0.12);
     --apple-glass-border-top: rgba(255, 255, 255, 0.28);
@@ -72,6 +76,8 @@
     --primary-color-dark: #28a992;
     --item-hover-bg: rgba(52, 209, 182, 0.12);
     --item-current-bg: rgba(52, 209, 182, 0.24);
+    --row-pill-bg: rgba(255, 255, 255, 0.08);
+    --row-sub-text: rgba(238, 238, 246, 0.88);
     --border-color: rgba(255, 255, 255, 0.1);
 
     --lyrics-highlight-bg: rgba(52, 209, 182, 0.15);

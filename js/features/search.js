@@ -2,7 +2,8 @@
  * Solara 搜索模块 (多音源搜索、分页无限加载、批量操作多选框、批量导入歌单/收藏)
  */
 
-import { API, normalizeSource, LAST_SEARCH_STATE_STORAGE_KEY, DOWNLOAD_ICON_SVG } from "../constants.js";
+import { API, normalizeSource, LAST_SEARCH_STATE_STORAGE_KEY, DOWNLOAD_ICON_SVG, SOURCE_OPTIONS } from "../constants.js";
+import { updateSourceLabel } from "../core/quality.js";
 import { safeSetLocalStorage, safeGetLocalStorage, cloneSearchResults, sanitizeStoredSearchState } from "../core/storage.js";
 import { getSongKey, sanitizeImportedSong } from "./playlist.js";
 import { ensureFavoriteSongsArray } from "./favorites.js";
@@ -882,7 +883,35 @@ export async function performSearch(isLiveSearch = false, state, dom, callbacks 
         if (error && error.name === "AbortError") return; // 主动取消的请求静默退出
         if (seq !== searchRequestSeq) return;
         console.error("搜索失败:", error);
-        // 搜索页不因失败自动关闭：在结果区就地提示
+
+        // 音源不可用（典型：JOOX 需海外中转，中转宕机/被地域封锁）→ 自动回退到网易云直连快路径重搜一次
+        if (source !== "netease") {
+            const fromLabel = (SOURCE_OPTIONS.find((o) => o.value === source) || {}).label || source;
+            try {
+                const fb = await API.search(query, "netease", 20, 1, debugLogger, controller ? { signal: controller.signal } : {});
+                if (seq !== searchRequestSeq) return;
+                if (Array.isArray(fb) && fb.length) {
+                    state.searchSource = "netease";
+                    safeSetLocalStorage("searchSource", "netease");
+                    state.searchResults = fb;
+                    state.renderedSearchCount = 0;
+                    state.hasMoreResults = fb.length === 20;
+                    resetSelectedSearchResults(state, dom);
+                    displaySearchResults(fb, { reset: true, totalCount: fb.length }, state, dom, callbacks);
+                    persistLastSearchState(state);
+                    syncSearchLanding(state, dom);
+                    updateSourceLabel(state, dom);
+                    showNotification(`${fromLabel} 音源暂不可用，已自动切换到网易云`, "warning", dom);
+                    log(`[搜索回退] ${source} 失败，已用网易云返回 ${fb.length} 首`);
+                    return;
+                }
+            } catch (fbErr) {
+                if (seq !== searchRequestSeq) return;
+                log(`[搜索回退失败] ${(fbErr && fbErr.message) || fbErr}`);
+            }
+        }
+
+        // 回退不可用 / 仍失败：搜索页不因失败自动关闭，在结果区就地提示
         if (listContainer && state.searchResults.length === 0) {
             listContainer.innerHTML = '<div class="search-inline-empty">搜索失败，请检查网络后重试</div>';
         }

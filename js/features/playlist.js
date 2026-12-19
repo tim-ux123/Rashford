@@ -7,6 +7,7 @@ import { safeSetLocalStorage, preferHttpsUrl } from "../core/storage.js";
 import { resetPlayerToIdle } from "../core/audio.js";
 import { showNotification } from "./settings.js";
 import { songCoverHtml, requestSongCovers } from "./song-cover.js";
+import { enterPlaylistBatchFavoriteDrag } from "./favorites.js?v=20261220g";
 
 export function resolveSongId(rawSong) {
     if (!rawSong || typeof rawSong !== "object") {
@@ -224,10 +225,11 @@ export function updatePlaylistHighlight(state, dom) {
     });
 }
 
-function playlistItemHtml(song, index) {
+function playlistItemHtml(song, index, pos) {
     const artistValue = Array.isArray(song.artist)
         ? song.artist.join(", ")
         : (song.artist || "未知艺术家");
+    const slot = Number.isInteger(pos) ? pos : index;
     const songKey = getSongKey(song) || `playlist-${index}`;
     let durationText = "";
     const rawDur = Number(song.duration);
@@ -236,8 +238,11 @@ function playlistItemHtml(song, index) {
         durationText = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
     }
     return `
-        <div class="playlist-item" data-index="${index}" role="button" tabindex="0" aria-label="播放 ${song.name}" data-favorite-key="${songKey}">
-            ${songCoverHtml(song)}
+        <div class="playlist-item${slot % 2 === 1 ? " pl-alt" : ""}" data-index="${index}" role="button" tabindex="0" aria-label="播放 ${song.name}" data-favorite-key="${songKey}">
+            <span class="pl-cover-wrap" aria-hidden="true">
+                ${songCoverHtml(song)}
+                <span class="pl-play-overlay"><i class="fas fa-play"></i></span>
+            </span>
             <div class="playlist-item-info">
                 <span class="playlist-item-title">${song.name}</span>
                 <span class="playlist-item-artist">${artistValue}</span>
@@ -309,10 +314,10 @@ export function renderPlaylist(state, dom, callbacks = {}) {
         order.forEach((idx, pos) => {
             if (pos === 0) playlistHtml += `<div class="queue-divider queue-divider--now"><i class="fas fa-volume-up"></i> 正在播放</div>`;
             else if (pos === 1) playlistHtml += `<div class="queue-divider">${modeLabel}</div>`;
-            playlistHtml += playlistItemHtml(state.playlistSongs[idx], idx);
+            playlistHtml += playlistItemHtml(state.playlistSongs[idx], idx, pos);
         });
     } else {
-        playlistHtml = state.playlistSongs.map((song, index) => playlistItemHtml(song, index)).join("");
+        playlistHtml = state.playlistSongs.map((song, index) => playlistItemHtml(song, index, index)).join("");
     }
 
     dom.playlistItems.innerHTML = playlistHtml;
@@ -335,13 +340,154 @@ export function appendPlaylistSong(state, dom, callbacks, song, index) {
         return;
     }
     if (dom.playlist) dom.playlist.classList.remove("empty");
-    dom.playlistItems.insertAdjacentHTML("beforeend", playlistItemHtml(song, index));
+    dom.playlistItems.insertAdjacentHTML("beforeend", playlistItemHtml(song, index, index));
     requestSongCovers([song]);
     if (typeof callbacks.savePlayerState === "function") callbacks.savePlayerState();
     if (typeof callbacks.updateFavoriteIcons === "function") callbacks.updateFavoriteIcons();
     updatePlaylistHighlight(state, dom);
     if (typeof callbacks.updateMobileClearPlaylistVisibility === "function") callbacks.updateMobileClearPlaylistVisibility();
     updatePlaylistActionStates(state, dom);
+}
+
+/** 批量追加到播放队列：自动跳过列表中已有的重复歌曲，返回实际新增数量 */
+export function pushUniqueSongs(state, songs) {
+    if (!Array.isArray(state.playlistSongs)) state.playlistSongs = [];
+    const existing = new Set(state.playlistSongs.map(getSongKey).filter(Boolean));
+    let added = 0;
+    (songs || []).forEach((song) => {
+        const key = getSongKey(song);
+        if (key && existing.has(key)) return;
+        state.playlistSongs.push(song);
+        if (key) existing.add(key);
+        added++;
+    });
+    return added;
+}
+
+/** 整表去重（同一首歌保留第一次出现），用于载入/云端快照时的自动清理，返回移除数量 */
+export function dedupePlaylistSongs(state) {
+    if (!Array.isArray(state.playlistSongs) || state.playlistSongs.length < 2) return 0;
+    const seen = new Set();
+    const kept = [];
+    state.playlistSongs.forEach((song) => {
+        const key = getSongKey(song);
+        if (key && seen.has(key)) return;
+        if (key) seen.add(key);
+        kept.push(song);
+    });
+    const removed = state.playlistSongs.length - kept.length;
+    if (removed > 0) {
+        state.playlistSongs = kept;
+        state.queueShuffleOrder = null;
+    }
+    return removed;
+}
+
+/** 播放队列拖拽排序：桌面按住上下拖动；触屏长按 0.3s 抬起行后跟手排序 */
+export function initPlaylistDragSort(state, dom, callbacks = {}) {
+    const list = dom.playlistItems;
+    if (!list || list.dataset.dragSortBound === "1") return;
+    list.dataset.dragSortBound = "1";
+
+    let candidate = null;   // pointerdown 命中但尚未起拖的行
+    let dragged = null;     // 正在拖动的行
+    let started = false;
+    let longPressTimer = 0;
+    let pointerType = "mouse";
+    let startY = 0;
+    let startX = 0;
+
+    const cleanupMove = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+    };
+    const reset = () => {
+        if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = 0; }
+        candidate = null;
+        dragged = null;
+        started = false;
+    };
+    const beginDrag = (item) => {
+        if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = 0; }
+        started = true;
+        dragged = item;
+        item.classList.add("pl-dragging");
+        list.classList.add("pl-dragging-on");
+    };
+    const commitOrder = () => {
+        const order = Array.from(list.querySelectorAll(".playlist-item")).map((el) => Number(el.dataset.index));
+        const old = Array.isArray(state.playlistSongs) ? state.playlistSongs : [];
+        if (order.length !== old.length) return;
+        const reordered = order.map((i) => old[i]);
+        if (reordered.some((s) => !s)) return;
+        const oldCur = Number(state.currentTrackIndex);
+        state.playlistSongs = reordered;
+        if (oldCur >= 0 && oldCur < old.length) {
+            const ni = order.indexOf(oldCur);
+            if (ni >= 0) state.currentTrackIndex = ni;
+        }
+        state.queueShuffleOrder = null;
+        state.__plDragEndedAt = Date.now();
+        renderPlaylist(state, dom, callbacks);
+        if (typeof callbacks.savePlayerState === "function") callbacks.savePlayerState();
+        if (typeof callbacks.updateSidebarShell === "function") callbacks.updateSidebarShell();
+    };
+    const onMove = (e) => {
+        if (!candidate && !dragged) return cleanupMove();
+        const dy = e.clientY - startY;
+        if (!started) {
+            if (pointerType === "mouse") {
+                if (Math.abs(dy) <= 5) return;
+                beginDrag(candidate);
+            } else {
+                // 触屏：长按计时未完成前手指已大幅移动 → 视为滚动，取消拖拽
+                if (Math.abs(dy) > 12 || Math.abs(e.clientX - startX) > 12) { reset(); cleanupMove(); }
+                return;
+            }
+        }
+        const el = dragged;
+        el.style.visibility = "hidden";
+        const under = document.elementFromPoint(e.clientX, e.clientY);
+        el.style.visibility = "";
+        const target = under && under.closest ? under.closest(".playlist-item") : null;
+        if (target && target !== el && list.contains(target)) {
+            const rect = target.getBoundingClientRect();
+            list.insertBefore(el, e.clientY < rect.top + rect.height / 2 ? target : target.nextSibling);
+        }
+    };
+    const onUp = () => {
+        cleanupMove();
+        if (started) commitOrder();
+        reset();
+    };
+
+    // 触屏起拖后阻止列表滚动（必须是非 passive 监听）
+    list.addEventListener("touchmove", (e) => { if (started) e.preventDefault(); }, { passive: false });
+    list.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        if (list.classList.contains("pl-fav-batch")) return; // 批量收藏模式中禁用拖拽
+        const item = e.target.closest(".playlist-item");
+        if (!item || e.target.closest("button")) return;
+        pointerType = e.pointerType || "mouse";
+        candidate = item;
+        started = false;
+        startY = e.clientY;
+        startX = e.clientX;
+        if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = 0; }
+        // 长按 300ms 不动 → 进入筛选多选（绿圈+拖选，同收藏/雷达）；先拖动 → 鼠标仍是拖拽排序、触屏视为滚动
+        longPressTimer = setTimeout(() => {
+            longPressTimer = 0;
+            if (candidate === item && !started) {
+                cleanupMove();
+                reset();
+                enterPlaylistBatchFavoriteDrag(state, dom, callbacks, item);
+            }
+        }, 300);
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+    });
 }
 
 let tabsResizeObserver = null;

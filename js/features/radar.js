@@ -266,8 +266,9 @@ function ensureRadarModal() {
           </button>
         </div>
         <div class="radar-modal-toolbar">
-          <label class="radar-select-all"><input type="checkbox" id="radarSelectAll" checked> <span>全选</span></label>
+          <label class="radar-select-all"><input type="checkbox" id="radarSelectAll"> <span>全选</span></label>
           <span class="radar-selected-count" id="radarSelectedCount">已选 0 首</span>
+          <button class="radar-selectmode-btn" id="radarSelectModeBtn" type="button" title="多选：点行勾选，长按可拖选" aria-label="多选模式"><i class="fa-solid fa-list-check"></i></button>
           <button class="radar-refresh-btn" id="radarRefreshBtn" type="button">
             <svg class="apple-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
             <span>换一批</span>
@@ -277,8 +278,8 @@ function ensureRadarModal() {
         <div class="radar-modal-footer">
           <label class="radar-auto-radio"><input type="checkbox" id="radarAutoRadio" checked> <span>本批播完自动续播相似歌曲</span></label>
           <div class="radar-modal-actions">
-            <button class="radar-modal-btn ghost" id="radarImportBtn" type="button" disabled>加入播放列表</button>
-            <button class="radar-modal-btn primary" id="radarPlayBtn" type="button" disabled>播放选中</button>
+            <button class="radar-modal-btn primary" id="radarImportBtn" type="button" disabled>加入播放列表</button>
+            <button class="radar-modal-btn ghost" id="radarPlayBtn" type="button" disabled>播放选中</button>
           </div>
         </div>
       </div>`;
@@ -291,6 +292,7 @@ function ensureRadarModal() {
         selectAll: overlay.querySelector("#radarSelectAll"),
         count: overlay.querySelector("#radarSelectedCount"),
         refreshBtn: overlay.querySelector("#radarRefreshBtn"),
+        selectModeBtn: overlay.querySelector("#radarSelectModeBtn"),
         autoRadio: overlay.querySelector("#radarAutoRadio"),
         importBtn: overlay.querySelector("#radarImportBtn"),
         playBtn: overlay.querySelector("#radarPlayBtn"),
@@ -306,14 +308,35 @@ function ensureRadarModal() {
         if (e.target === overlay) closeRadarModal(refs);
     });
     refs.closeBtn.addEventListener("click", () => closeRadarModal(refs));
-    refs.selectAll.addEventListener("change", () => {
-        if (refs.selectAll.checked) refs.selected = new Set(refs.items.map((_, i) => i));
-        else refs.selected.clear();
-        syncRadarSelection(refs);
-    });
     refs.refreshBtn.addEventListener("click", () => refreshRadarList(refs));
     refs.importBtn.addEventListener("click", () => importRadarSelection(refs, { play: false }));
     refs.playBtn.addEventListener("click", () => importRadarSelection(refs, { play: true }));
+    refs.selectAll.addEventListener("change", () => {
+        if (refs.selectAll.checked) {
+            refs.selected = new Set(refs.items.map((_, i) => i));
+            enterRadarSelectMode(refs);
+        } else {
+            refs.selected.clear();
+        }
+        syncRadarSelection(refs);
+    });
+    refs.selectModeBtn.addEventListener("click", () => {
+        if (refs.selectMode) {
+            // 退出多选：清空勾选并隐藏圆圈
+            refs.selected.clear();
+            refs.selectMode = false;
+            refs.body.classList.remove("radar-select-mode");
+            syncRadarSelection(refs);
+        } else {
+            enterRadarSelectMode(refs);
+            refs.count.textContent = `已选 0 / ${refs.items.length} 首`;
+            refs.selectAll.checked = false;
+            refs.selectAll.indeterminate = false;
+            refs.importBtn.disabled = true;
+            refs.playBtn.disabled = true;
+        }
+    });
+    bindRadarDragSelect(refs);
     document.addEventListener("keydown", (e) => {
         if (e.key === "Escape" && refs.overlay.classList.contains("show")) {
             closeRadarModal(refs);
@@ -341,6 +364,12 @@ function syncRadarSelection(refs) {
     });
     const total = refs.items.length;
     const sel = refs.selected.size;
+    // 全部取消勾选后退出选择模式（圆圈隐藏，回到普通列表观感）
+    if (sel === 0 && refs.selectMode) {
+        refs.selectMode = false;
+        refs.body.classList.remove("radar-select-mode");
+        if (refs.selectModeBtn) refs.selectModeBtn.classList.remove("is-active");
+    }
     refs.count.textContent = `已选 ${sel} / ${total} 首`;
     refs.selectAll.checked = total > 0 && sel === total;
     refs.selectAll.indeterminate = sel > 0 && sel < total;
@@ -367,6 +396,7 @@ function renderRadarList(refs) {
         if (/^https?:\/\//i.test(pic) || pic.startsWith("//")) {
             const img = document.createElement("img");
             img.alt = "";
+            img.draggable = false;   // 禁止原生图片拖拽抢走长按拖选手势
             img.loading = "lazy";
             img.decoding = "async";
             img.referrerPolicy = "no-referrer";
@@ -405,18 +435,118 @@ function renderRadarList(refs) {
         dur.className = "radar-item-duration";
         dur.textContent = formatRadarDuration(song.duration);
 
-        row.appendChild(cb);
+        row.appendChild(cb);      // 勾选圈放行首（最左侧），进入选择模式后显示
         row.appendChild(cover);
         row.appendChild(info);
         if (dur.textContent) row.appendChild(dur);
 
         row.addEventListener("click", () => {
+            // 拖选刚结束跟随的 click 不重演切换
+            if (Date.now() - radarDragEndedAt < 300) return;
             const i = Number(row.dataset.index);
+            if (!refs.selectMode) {
+                // 未进选择模式：单击 = 直接播放这首（长按才进入勾选）
+                refs.selected = new Set([i]);
+                importRadarSelection(refs, { play: true });
+                return;
+            }
             if (refs.selected.has(i)) refs.selected.delete(i);
             else refs.selected.add(i);
             syncRadarSelection(refs);
         });
         refs.body.appendChild(row);
+    });
+}
+
+/* ── 拖选多选：与播放队列/收藏完全同款手势——鼠标按住移动 6px 即起连续勾选（无需长按）；触屏长按 260ms 后拖到哪选到哪 ──
+   勾完点“加入播放列表” */
+let radarDragSel = null;
+let radarDragEndedAt = 0;
+
+function enterRadarSelectMode(refs) {
+    if (refs.selectMode) return;
+    refs.selectMode = true;
+    refs.body.classList.add("radar-select-mode");
+    if (refs.selectModeBtn) refs.selectModeBtn.classList.add("is-active");
+    if (navigator.vibrate) navigator.vibrate(12);
+}
+
+function bindRadarDragSelect(refs) {
+    const body = refs.body;
+    if (!body || body.dataset.dragSel === "1") return;
+    body.dataset.dragSel = "1";
+
+    const cleanupMove = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+    };
+    const selectRow = (row) => {
+        const i = Number(row.dataset.index);
+        if (!Number.isInteger(i) || refs.selected.has(i)) return;
+        refs.selected.add(i);
+        syncRadarSelection(refs);
+    };
+    const activate = (row) => {
+        radarDragSel.active = true;
+        enterRadarSelectMode(refs);
+        selectRow(row);
+        radarDragSel.last = row;
+    };
+    const cancel = () => {
+        if (radarDragSel && radarDragSel.timer) clearTimeout(radarDragSel.timer);
+        radarDragSel = null;
+        cleanupMove();
+    };
+    const onMove = (e) => {
+        const d = radarDragSel;
+        if (!d) { cleanupMove(); return; }
+        if (!d.active) {
+            const dx = e.clientX - d.sx;
+            const dy = e.clientY - d.sy;
+            if (d.isMouse) {
+                // 鼠标：移动超 6px 直接起拖选（与播放队列一致，不需要长按）
+                if (Math.abs(dx) <= 6 && Math.abs(dy) <= 6) return;
+                activate(d.row);
+            } else if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
+                // 触屏长按计时未完成前已明显移动 → 是滚动不是拖选
+                cancel();
+            }
+            return;
+        }
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const row = el && el.closest ? el.closest(".radar-item") : null;
+        if (row && row !== d.last && body.contains(row)) {
+            d.last = row;
+            selectRow(row);
+            if (navigator.vibrate) navigator.vibrate(6);
+        }
+    };
+    const onUp = () => {
+        cleanupMove();
+        if (radarDragSel) {
+            if (radarDragSel.timer) clearTimeout(radarDragSel.timer);
+            if (radarDragSel.active) radarDragEndedAt = Date.now();
+        }
+        radarDragSel = null;
+    };
+    // 拖选途中阻止弹窗列表滚动
+    body.addEventListener("touchmove", (e) => { if (radarDragSel && radarDragSel.active) e.preventDefault(); }, { passive: false });
+    body.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        const row = e.target.closest(".radar-item");
+        if (!row || e.target.tagName === "INPUT") return;
+        const isMouse = (e.pointerType || "mouse") === "mouse";
+        radarDragSel = { row, active: false, last: null, timer: 0, sx: e.clientX, sy: e.clientY, isMouse };
+        if (!isMouse) {
+            // 触屏：长按 260ms 进入选择模式并开始拖选
+            radarDragSel.timer = setTimeout(() => {
+                if (radarDragSel && !radarDragSel.active) activate(radarDragSel.row);
+            }, 260);
+        }
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
     });
 }
 
@@ -430,6 +560,9 @@ async function refreshRadarList(refs) {
     refs.selectAll.indeterminate = false;
     refs.items = [];
     refs.selected = new Set();
+    refs.selectMode = false;
+    refs.body.classList.remove("radar-select-mode");
+    if (refs.selectModeBtn) refs.selectModeBtn.classList.remove("is-active");
     refs.importBtn.disabled = true;
     refs.playBtn.disabled = true;
     refs.count.textContent = "已选 0 首";
@@ -455,12 +588,13 @@ async function refreshRadarList(refs) {
         const keys = refs.items.map((s) => getSongKey(s)).filter(Boolean);
         keys.forEach((k) => refs.sessionShownKeys.add(k));
         writeRadarHistory(keys);
-        refs.selected = new Set(refs.items.map((_, i) => i));
+        // 默认不勾选：像播放队列批量模式一样，由用户自己点选/拖选后再加入
+        refs.selected = new Set();
 
         const parts = [];
         if (result.charts && result.charts.length) parts.push(`榜单：${result.charts.join(" / ")}`);
         if (result.tasteArtists && result.tasteArtists.length) parts.push(`猜你喜欢：${result.tasteArtists.join("、")}`);
-        refs.subtitle.textContent = parts.join(" · ") || "为你精选 20 首";
+        refs.subtitle.textContent = (parts.join(" · ") || "为你精选 20 首") + " · 勾选或拖选后再加入";
 
         renderRadarList(refs);
         syncRadarSelection(refs);
@@ -546,6 +680,8 @@ export async function openRadarExplorer({ state, dom, callbacks = {}, genresOver
     refs.sessionShownKeys = new Set();
     refs.items = [];
     refs.selected = new Set();
+    refs.selectMode = false;
+    refs.body.classList.remove("radar-select-mode");
     refs.overlay.classList.add("show");
     refs.overlay.setAttribute("aria-hidden", "false");
     document.body.classList.add("radar-modal-open");

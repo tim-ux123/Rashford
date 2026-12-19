@@ -112,6 +112,15 @@ function enqueueCover(song) {
                 return;
             }
         }
+        // 酷我：无可用封面直链，且中转 types=pic 长期 12s 超时/502（实测），直接跨源反查网易云快路径
+        if (source === "kuwo") {
+            const name = String(song.name || "").trim();
+            if (!name) return;
+            coverCache.set(key, "__pending__");
+            coverQueue.push({ key, cross: true, song: { ...song } });
+            drainCoverQueue();
+            return;
+        }
         // 其他源返回 pic_id：走 types=pic 取图
         const picId = String(song.pic_id ?? "").trim();
         const urlId = String(song.url_id ?? song.id ?? "").trim();
@@ -121,7 +130,7 @@ function enqueueCover(song) {
             drainCoverQueue();
             return;
         }
-        // 酷我等源无任何封面字段：跨源反查（歌名一致，忽略标点/空格与 (DJ版) 类后缀差异）才采用
+        // 无任何封面字段：跨源反查（歌名一致，忽略标点/空格与 (DJ版) 类后缀差异）才采用
         const name = String(song.name || "").trim();
         if (!name) return;
         coverCache.set(key, "__pending__");
@@ -181,14 +190,17 @@ function drainCoverQueue() {
                     settle(item, url);
                     continue;
                 }
-                const data = await API.fetchJson(API.getPicUrl(item.song));
+                // 8s 客户端超时：上游偶发挂 12~20s，不能让 4 个 worker 全被拖死
+                const picOpts = typeof AbortSignal !== "undefined" && AbortSignal.timeout
+                    ? { signal: AbortSignal.timeout(8000) } : {};
+                const data = await API.fetchJson(API.getPicUrl(item.song), null, picOpts);
                 const url = data && typeof data.url === "string" ? data.url : "";
                 if (url) {
                     settle(item, url);
-                } else if ((item.attempt || 0) < 2) {
-                    // 上游节点偶发全挂（all api nodes failed）：延迟重试而不是永久记空
+                } else if ((item.attempt || 0) < 1) {
+                    // 上游节点偶发全挂（all api nodes failed）：快速重试一次，仍失败转跨源反查
                     item.attempt = (item.attempt || 0) + 1;
-                    requeue(item, 1500 * item.attempt);
+                    requeue(item, 1200);
                 } else if (item.song.name) {
                     // 重试仍失败 → 跨源反查兜底
                     coverQueue.push({ key: item.key, cross: true, song: item.song });
@@ -196,9 +208,9 @@ function drainCoverQueue() {
                     settle(item, "");
                 }
             } catch (e) {
-                if ((item.attempt || 0) < 2) {
+                if ((item.attempt || 0) < 1) {
                     item.attempt = (item.attempt || 0) + 1;
-                    requeue(item, 1500 * item.attempt);
+                    requeue(item, 1200);
                 } else if (!item.cross && item.song.name) {
                     coverQueue.push({ key: item.key, cross: true, song: item.song });
                 } else {

@@ -291,8 +291,18 @@ export function initFullscreenLyrics(state, dom) {
     }
 
     document.getElementById("fsLyricsExit").addEventListener("click", closeFullscreenLyrics);
-    const btn = document.getElementById("fullscreenLyricsBtn");
-    if (btn) btn.addEventListener("click", () => toggle(state, dom));
+
+    // 网易云式交互：点击左下角小封面展开全屏歌词舞台（无在播歌曲时不响应）
+    const miniCover = document.getElementById("pnCover");
+    if (miniCover) {
+        miniCover.title = "展开播放页";
+        miniCover.addEventListener("click", () => {
+            const audio = dom.audioPlayer;
+            const hasSong = Boolean(state.currentSong) || Boolean(audio && audio.getAttribute("src"));
+            if (!hasSong) return;
+            toggle(state, dom);
+        });
+    }
 
     document.addEventListener("keydown", (e) => {
         if (e.target.matches("input, textarea")) return;

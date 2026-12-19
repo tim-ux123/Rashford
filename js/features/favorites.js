@@ -7,6 +7,7 @@ import { getSongKey, sanitizeImportedSong } from "./playlist.js";
 import { showNotification } from "./settings.js";
 import { setRadioEnabled } from "./radio.js";
 import { songCoverHtml, requestSongCovers } from "./song-cover.js";
+import { openBatchDownloadDialog } from "./batch-download.js";
 
 /* ---------- 收藏增强状态（搜索 / 排序 / 封面墙 / 批量 / 撤销 / 拖拽） ---------- */
 
@@ -426,24 +427,97 @@ export function updateFavoriteIcons(state, dom) {
         }
     });
 
-    if (dom.currentFavoriteToggle) {
+    // 主播放台区心 + 底部播放条爱心：同一套"当前歌收藏态"同步逻辑
+    [dom.currentFavoriteToggle, dom.pnFavBtn].forEach((btn) => {
+        if (!btn) return;
         const currentSong = state.currentSong;
         const key = currentSong ? getSongKey(currentSong) : null;
         const isActive = key && favoriteKeys.has(key);
-        dom.currentFavoriteToggle.disabled = !currentSong;
-        dom.currentFavoriteToggle.setAttribute('aria-disabled', currentSong ? 'false' : 'true');
-        dom.currentFavoriteToggle.classList.toggle('is-active', Boolean(isActive));
-        dom.currentFavoriteToggle.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+        btn.disabled = !currentSong;
+        btn.setAttribute('aria-disabled', currentSong ? 'false' : 'true');
+        btn.classList.toggle('is-active', Boolean(isActive));
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
         const label = isActive ? '取消收藏当前歌曲' : '收藏当前歌曲';
-        dom.currentFavoriteToggle.setAttribute('aria-label', label);
-        dom.currentFavoriteToggle.setAttribute('title', label);
-        const icon = dom.currentFavoriteToggle.querySelector('i');
+        btn.setAttribute('aria-label', label);
+        btn.setAttribute('title', label);
+        const icon = btn.querySelector('i');
         if (icon) {
             icon.classList.toggle('fas', Boolean(isActive));
             icon.classList.toggle('far', !isActive);
             icon.classList.toggle('fa-solid', Boolean(isActive));
             icon.classList.toggle('fa-regular', !isActive);
         }
+    });
+}
+
+/* 收藏弹窗顶部的「收藏歌单」横排（数据与主页收藏歌单区块共用 rfFavPlaylists） */
+const FAV_PL_KEY = "rfFavPlaylists.v1";
+let favPlsSelfBound = false;
+let favPlsCtx = null;
+
+function renderFavPlaylistStrip(state, dom) {
+    const strip = document.getElementById("favPlsStrip");
+    if (!strip) return;
+    favPlsCtx = { state, dom };
+    if (!favPlsSelfBound) {
+        favPlsSelfBound = true;
+        window.addEventListener("rf:favpls-changed", () => {
+            if (favPlsCtx) renderFavPlaylistStrip(favPlsCtx.state, favPlsCtx.dom);
+        });
+    }
+    // 收藏歌单只在「全部」视图展示；切到具体分组时只显示该分组的歌曲
+    const active = (state && state.activeFavoriteFolder) || "全部";
+    if (active !== "全部") {
+        strip.hidden = true;
+        strip.innerHTML = "";
+        return;
+    }
+    let list = [];
+    try {
+        const raw = JSON.parse(localStorage.getItem(FAV_PL_KEY) || "[]");
+        if (Array.isArray(raw)) list = raw.filter((p) => p && p.id && p.name);
+    } catch (_) { list = []; }
+    if (!list.length) {
+        strip.hidden = true;
+        strip.innerHTML = "";
+        return;
+    }
+    strip.hidden = false;
+    strip.innerHTML = `
+        <div class="fav-pls-heading"><i class="fas fa-compact-disc"></i>收藏歌单</div>
+        <div class="fav-pls-row">${list.map((p, i) => {
+            let pic = String(p.cover || "").trim();
+            if (pic.startsWith("//")) pic = "https:" + pic;
+            const picUrl = /^https?:\/\//i.test(pic) ? (pic.includes("?param=") ? pic : `${pic}?param=200y200`) : "";
+            return `<button type="button" class="fav-pls-chip" data-fav-pl="${i}" title="${escAttr(p.name)}">
+                <span class="fav-pls-cover">${picUrl ? `<img src="${escAttr(picUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<i class="fas fa-headphones"></i>'}<span class="fav-pls-x" data-fav-pl-x="${i}" title="取消收藏"><i class="fas fa-xmark"></i></span></span>
+                <span class="fav-pls-name">${escAttr(p.name)}</span>
+            </button>`;
+        }).join("")}</div>`;
+    if (!strip.dataset.bound) {
+        strip.dataset.bound = "1";
+        strip.addEventListener("click", (e) => {
+            const x = e.target.closest("[data-fav-pl-x]");
+            if (x) {
+                e.stopPropagation();
+                let arr = [];
+                try { arr = JSON.parse(localStorage.getItem(FAV_PL_KEY) || "[]"); } catch (_) { arr = []; }
+                const removed = arr.splice(Number(x.dataset.favPlX), 1)[0];
+                try { localStorage.setItem(FAV_PL_KEY, JSON.stringify(arr)); } catch (_) { /* 存满忽略 */ }
+                if (favPlsCtx) renderFavPlaylistStrip(favPlsCtx.state, favPlsCtx.dom);
+                showNotification(`已取消收藏《${(removed && removed.name) || ""}》`, "info", dom);
+                return;
+            }
+            const chip = e.target.closest("[data-fav-pl]");
+            if (!chip) return;
+            let arr = [];
+            try { arr = JSON.parse(localStorage.getItem(FAV_PL_KEY) || "[]"); } catch (_) { arr = []; }
+            const pl = Array.isArray(arr) ? arr[Number(chip.dataset.favPl)] : null;
+            if (!pl || !pl.id) return;
+            window.dispatchEvent(new CustomEvent("rf:open-playlist", {
+                detail: { id: String(pl.id), name: pl.name, cover: pl.cover || "", playCount: Number(pl.playCount) || 0, trackCount: Number(pl.trackCount) || 0 }
+            }));
+        });
     }
 }
 
@@ -457,6 +531,9 @@ export function renderFavorites(state, dom, callbacks = {}) {
 
     updateFavoriteToolbarUI(state, dom);
     renderFavoriteFolderBar(state, dom, callbacks);
+    renderFavPlaylistStrip(state, dom);
+    const songsHeading = document.getElementById("favSongsHeading");
+    if (songsHeading) songsHeading.textContent = `收藏歌曲（${(state.favoriteSongs || []).length}）`;
 
     const favorites = ensureFavoriteSongsArray(state);
     const visible = getVisibleFavorites(state);
@@ -510,7 +587,8 @@ export function renderFavorites(state, dom, callbacks = {}) {
         resolveMissingFavoritePics(state, dom);
     } else {
         // 列表视图
-        const canDrag = favSortMode === "default" && !String(state.favoriteSearchKeyword || "").trim();
+        // 列表视图（行原生拖拽排序已停用：它会在 4px 位移时抢走长按拖选手势；排序走右上角排序菜单）
+        const canDrag = false;
         const favoritesHtml = visible.map(({ song, index }) => {
             const artistValue = artistTextOf(song);
             const isCurrent = isCurrentSong(index);
@@ -643,6 +721,283 @@ export async function toggleFavorite(song, state, dom, callbacks = {}) {
     renderFavorites(state, dom, callbacks);
     window.__solaraDebugLog?.(`[收藏更新] 新增收藏: ${normalizedSong.name} → 全部歌曲（默认分组）(共 ${favorites.length} 首)`);
     showNotification("已收藏到全部歌曲", "success", dom);
+}
+
+/* ---------- 播放队列批量收藏：点按钮进入勾选模式 → 勾歌 → 选分组 → 收藏 ---------- */
+let plBatchActive = false;
+const plBatchSelected = new Set();
+let plBatchBar = null;
+let plBatchObserver = null;
+let plBatchDrag = null;
+let plBatchDragEndedAt = 0;
+
+export function isPlaylistBatchActive() {
+    return plBatchActive;
+}
+
+function plBatchEnsureChecks(list) {
+    list.querySelectorAll(".playlist-item").forEach((item) => {
+        if (item.querySelector(".pl-fav-check")) return;
+        item.insertAdjacentHTML("beforeend", '<span class="pl-fav-check" aria-hidden="true"><i class="fas fa-check"></i></span>');
+        if (plBatchSelected.has(Number(item.dataset.index))) item.classList.add("pl-checked");
+    });
+}
+
+function plBatchUpdateCount() {
+    if (!plBatchBar) return;
+    const count = plBatchBar.querySelector(".pl-fav-count");
+    if (count) count.textContent = `已选 ${plBatchSelected.size} 首`;
+    const confirm = plBatchBar.querySelector(".pl-fav-confirm");
+    if (confirm) confirm.disabled = plBatchSelected.size === 0;
+}
+
+function plBatchClickCapture(e) {
+    const item = e.target.closest(".playlist-item");
+    if (!item) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (Date.now() - plBatchDragEndedAt < 300) return;   // 拖选结束跟随的 click 不重演切换
+    const idx = Number(item.dataset.index);
+    plBatchSetRow(item, !plBatchSelected.has(idx));
+}
+
+function plBatchSetRow(item, on) {
+    const idx = Number(item.dataset.index);
+    if (on) {
+        plBatchSelected.add(idx);
+        item.classList.add("pl-checked");
+    } else {
+        plBatchSelected.delete(idx);
+        item.classList.remove("pl-checked");
+    }
+    plBatchUpdateCount();
+}
+
+/* 长按拖选：鼠标按住经过行即连续勾选；触屏长按 260ms 抬起后拖到哪选到哪 */
+function plBatchDown(e) {
+    if (e.button !== 0) return;
+    const item = e.target.closest(".playlist-item");
+    if (!item || e.target.closest("button")) return;
+    const isMouse = (e.pointerType || "mouse") === "mouse";
+    plBatchDrag = { item, active: false, last: null, timer: 0, sx: e.clientX, sy: e.clientY, isMouse };
+    if (!isMouse) {
+        plBatchDrag.timer = setTimeout(() => {
+            if (plBatchDrag && !plBatchDrag.active) {
+                plBatchDrag.active = true;
+                plBatchSetRow(plBatchDrag.item, true);
+                plBatchDrag.last = plBatchDrag.item;
+                if (navigator.vibrate) navigator.vibrate(10);
+            }
+        }, 260);
+    }
+    window.addEventListener("pointermove", plBatchMove);
+    window.addEventListener("pointerup", plBatchUp);
+    window.addEventListener("pointercancel", plBatchUp);
+}
+
+function plBatchMove(e) {
+    const d = plBatchDrag;
+    if (!d) { cleanupPlBatchMove(); return; }
+    if (!d.active) {
+        const dx = e.clientX - d.sx;
+        const dy = e.clientY - d.sy;
+        if (d.isMouse) {
+            if (Math.abs(dx) <= 6 && Math.abs(dy) <= 6) return;
+            d.active = true;
+            plBatchSetRow(d.item, true);
+            d.last = d.item;
+        } else {
+            // 长按计时未完成前已明显移动 → 是滚动不是拖选
+            if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
+                if (d.timer) clearTimeout(d.timer);
+                plBatchDrag = null;
+                cleanupPlBatchMove();
+            }
+            return;
+        }
+    }
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const row = el && el.closest ? el.closest(".playlist-item") : null;
+    if (row && row !== d.last && ctxList && ctxList.contains(row)) {
+        d.last = row;
+        plBatchSetRow(row, true);
+        if (navigator.vibrate) navigator.vibrate(6);
+    }
+}
+
+function plBatchUp() {
+    cleanupPlBatchMove();
+    if (plBatchDrag) {
+        if (plBatchDrag.timer) clearTimeout(plBatchDrag.timer);
+        if (plBatchDrag.active) plBatchDragEndedAt = Date.now();
+    }
+    plBatchDrag = null;
+}
+
+function cleanupPlBatchMove() {
+    window.removeEventListener("pointermove", plBatchMove);
+    window.removeEventListener("pointerup", plBatchUp);
+    window.removeEventListener("pointercancel", plBatchUp);
+}
+
+function plBatchTouchMove(e) {
+    if (plBatchDrag && plBatchDrag.active) e.preventDefault();
+}
+
+let ctxList = null;
+
+function plBatchDocClick(e) {
+    if (!plBatchBar) return;
+    if (!e.target.closest(".pl-fav-select")) {
+        const opts = plBatchBar.querySelector(".pl-fav-options");
+        if (opts) opts.hidden = true;
+    }
+}
+
+export function togglePlaylistBatchFavorite(state, dom, callbacks = {}) {
+    if (plBatchActive) {
+        exitPlaylistBatchFavorite(dom);
+        return;
+    }
+    const list = dom.playlistItems;
+    if (!list || !Array.isArray(state.playlistSongs) || !state.playlistSongs.length) {
+        showNotification("播放队列为空", "warning", dom);
+        return;
+    }
+    plBatchActive = true;
+    plBatchSelected.clear();
+    plBatchDragEndedAt = 0;
+    ctxList = list;
+    list.classList.add("pl-fav-batch");
+    plBatchEnsureChecks(list);
+    if (typeof MutationObserver !== "undefined") {
+        plBatchObserver = new MutationObserver(() => plBatchEnsureChecks(list));
+        plBatchObserver.observe(list, { childList: true });
+    }
+    list.addEventListener("click", plBatchClickCapture, true);
+    list.addEventListener("pointerdown", plBatchDown);
+    list.addEventListener("touchmove", plBatchTouchMove, { passive: false });
+    const panel = list.closest(".playlist");
+    if (panel) {
+        panel.classList.add("pl-fav-batch-panel");
+        ensureFavoriteFolders(state);
+        const esc = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+        const customFolders = (state.favoriteFolders || []).filter((f) => f && f !== DEFAULT_FOLDER);
+        plBatchBar = document.createElement("div");
+        plBatchBar.className = "pl-fav-bar";
+        plBatchBar.innerHTML = `
+            <span class="pl-fav-count">已选 0 首</span>
+            <div class="pl-fav-select" role="button" tabindex="0" aria-label="选择收藏分组" data-value="">
+                <span class="pl-fav-select-label">全部歌曲</span>
+                <i class="fas fa-chevron-down" aria-hidden="true"></i>
+                <div class="pl-fav-options" hidden>
+                    <button type="button" data-value="" class="is-sel">全部歌曲</button>
+                    ${customFolders.map((f) => `<button type="button" data-value="${esc(f)}">${esc(f)}</button>`).join("")}
+                </div>
+            </div>
+            <button class="pl-fav-confirm" type="button" disabled>收藏</button>
+            <button class="pl-fav-cancel" type="button">取消</button>`;
+        panel.appendChild(plBatchBar);
+        const sel = plBatchBar.querySelector(".pl-fav-select");
+        const opts = plBatchBar.querySelector(".pl-fav-options");
+        sel.addEventListener("click", (e) => {
+            // 只认选项按钮：选择框自身也带 data-value 属性，必须限定 button，否则点标签会误命中导致弹层打不开
+            const opt = e.target.closest("button[data-value]");
+            if (opt) {
+                sel.dataset.value = opt.dataset.value || "";
+                sel.querySelector(".pl-fav-select-label").textContent = opt.textContent.trim();
+                opts.querySelectorAll("button").forEach((b) => b.classList.toggle("is-sel", b === opt));
+                opts.hidden = true;
+                return;
+            }
+            opts.hidden = !opts.hidden;
+        });
+        document.addEventListener("click", plBatchDocClick, true);
+        plBatchBar.querySelector(".pl-fav-confirm").addEventListener("click", () => confirmPlaylistBatchFavorite(state, dom, callbacks));
+        plBatchBar.querySelector(".pl-fav-cancel").addEventListener("click", () => exitPlaylistBatchFavorite(dom));
+    }
+}
+
+export function exitPlaylistBatchFavorite(dom) {
+    plBatchActive = false;
+    plBatchSelected.clear();
+    if (plBatchDrag && plBatchDrag.timer) clearTimeout(plBatchDrag.timer);
+    plBatchDrag = null;
+    cleanupPlBatchMove();
+    ctxList = null;
+    const list = dom.playlistItems;
+    if (list) {
+        list.classList.remove("pl-fav-batch");
+        list.removeEventListener("click", plBatchClickCapture, true);
+        list.removeEventListener("pointerdown", plBatchDown);
+        list.removeEventListener("touchmove", plBatchTouchMove);
+        list.querySelectorAll(".pl-fav-check").forEach((el) => el.remove());
+        list.querySelectorAll(".playlist-item.pl-checked").forEach((el) => el.classList.remove("pl-checked"));
+        const panel = list.closest(".playlist");
+        if (panel) {
+            panel.classList.remove("pl-fav-batch-panel");
+            panel.querySelectorAll(".pl-fav-bar").forEach((el) => el.remove());
+        }
+    }
+    if (plBatchObserver) { plBatchObserver.disconnect(); plBatchObserver = null; }
+    if (plBatchBar) {
+        const opts = plBatchBar.querySelector(".pl-fav-options");
+        if (opts) opts.hidden = true;
+    }
+    document.removeEventListener("click", plBatchDocClick, true);
+    plBatchBar = null;
+}
+
+/* 播放队列长按进筛选：由拖拽排序手势让位调用——开启批量收藏模式、勾选该行并直接起拖选 */
+export function enterPlaylistBatchFavoriteDrag(state, dom, callbacks, item) {
+    if (!item) return false;
+    if (!plBatchActive) togglePlaylistBatchFavorite(state, dom, callbacks);
+    if (!plBatchActive) return false;
+    plBatchDragEndedAt = 0;
+    plBatchSetRow(item, true);
+    plBatchDrag = { item, active: true, last: item, timer: 0, sx: 0, sy: 0, isMouse: true };
+    window.addEventListener("pointermove", plBatchMove);
+    window.addEventListener("pointerup", plBatchUp);
+    window.addEventListener("pointercancel", plBatchUp);
+    if (navigator.vibrate) navigator.vibrate(12);
+    return true;
+}
+
+function confirmPlaylistBatchFavorite(state, dom, callbacks) {
+    if (!plBatchSelected.size) return;
+    const selEl = plBatchBar ? plBatchBar.querySelector(".pl-fav-select") : null;
+    const folder = selEl ? (selEl.dataset.value || "") : "";
+    const favorites = ensureFavoriteSongsArray(state);
+    const byKey = new Map();
+    favorites.forEach((f) => { const k = getSongKey(f); if (k && !byKey.has(k)) byKey.set(k, f); });
+    let added = 0;
+    let grouped = 0;
+    (state.playlistSongs || []).forEach((song, i) => {
+        if (!plBatchSelected.has(i)) return;
+        const normalized = sanitizeImportedSong(song) || { ...song };
+        const key = getSongKey(normalized);
+        if (!key) return;
+        const hit = byKey.get(key);
+        if (hit) {
+            if (folder && addSongToFolder(hit, folder)) grouped++;
+            return;
+        }
+        normalized.folders = folder ? [folder] : [];
+        delete normalized.folder;
+        normalized.favoritedAt = Date.now();
+        favorites.push(normalized);
+        byKey.set(key, normalized);
+        added++;
+    });
+    if (typeof callbacks.saveFavoriteState === "function") callbacks.saveFavoriteState();
+    renderFavorites(state, dom, callbacks);
+    if (typeof callbacks.updateFavoriteIcons === "function") callbacks.updateFavoriteIcons();
+    exitPlaylistBatchFavorite(dom);
+    const parts = [];
+    if (added) parts.push(`新增收藏 ${added} 首`);
+    if (grouped) parts.push(`${grouped} 首已在收藏中并入组`);
+    if (!parts.length) parts.push("所选歌曲已全部在收藏里");
+    showNotification(`❤️ ${folder ? `收藏到「${folder}」：` : ""}${parts.join("，")}`, (added || grouped) ? "success" : "info", dom);
 }
 
 export function addAllFavoritesToPlaylist(state, dom, callbacks = {}) {
@@ -901,8 +1256,104 @@ function syncFavoriteSelectionUI(dom, state) {
     }
 }
 
-export function toggleFavoriteSelection(index, state, dom, callbacks = {}) {
-    const i = Number(index);
+/* ─── 收藏拖选：与播放队列批量收藏完全同款手势——鼠标按住移动 6px 即起连续勾选（无需长按）；触屏长按 260ms 后拖到哪选到哪 ─── */
+let favDragSel = null;
+let favDragEndedAt = 0;
+
+function favSetRowSelected(state, dom, item, on) {
+    const idx = Number(item.dataset.index);
+    if (!Number.isInteger(idx) || idx < 0) return;
+    if (on === favSelected.has(idx)) return;
+    toggleFavoriteSelection(idx, state, dom);
+}
+
+export function bindFavoritesDragSelect(state, dom) {
+    const list = dom.favoriteItems;
+    if (!list || list.dataset.dragSel === "1") return;
+    list.dataset.dragSel = "1";
+
+    const cleanupMove = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+    };
+    const activate = (row) => {
+        favDragSel.active = true;
+        list.classList.add("fav-drag-on");
+        if (!favBatchMode) {
+            // 自动进入批量管理模式（会重渲染列表，需按 data-index 重新找行）
+            const idx = Number(row.dataset.index);
+            setFavoriteBatchMode(true, state, dom, favoriteCallbacks);
+            const fresh = list.querySelector(`.playlist-item[data-index="${idx}"]`);
+            if (fresh) favSetRowSelected(state, dom, fresh, true);
+            favDragSel.last = fresh || null;
+        } else {
+            favSetRowSelected(state, dom, row, true);
+            favDragSel.last = row;
+        }
+        if (navigator.vibrate) navigator.vibrate(10);
+    };
+    const cancel = () => {
+        if (favDragSel && favDragSel.timer) clearTimeout(favDragSel.timer);
+        favDragSel = null;
+        cleanupMove();
+    };
+    const onMove = (e) => {
+        const d = favDragSel;
+        if (!d) { cleanupMove(); return; }
+        if (!d.active) {
+            const dx = e.clientX - d.sx;
+            const dy = e.clientY - d.sy;
+            if (d.isMouse) {
+                // 鼠标：移动超 6px 直接起拖选（与播放队列一致，不需要长按）
+                if (Math.abs(dx) <= 6 && Math.abs(dy) <= 6) return;
+                activate(d.row);
+            } else if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
+                // 触屏长按计时未完成前已明显移动 → 是滚动不是拖选
+                cancel();
+            }
+            return;
+        }
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const row = el && el.closest ? el.closest(".playlist-item") : null;
+        if (row && row !== d.last && list.contains(row)) {
+            d.last = row;
+            favSetRowSelected(state, dom, row, true);
+            if (navigator.vibrate) navigator.vibrate(6);
+        }
+    };
+    const onUp = () => {
+        cleanupMove();
+        list.classList.remove("fav-drag-on");
+        if (favDragSel) {
+            if (favDragSel.timer) clearTimeout(favDragSel.timer);
+            if (favDragSel.active) favDragEndedAt = Date.now();
+        }
+        favDragSel = null;
+    };
+    list.addEventListener("touchmove", (e) => { if (favDragSel && favDragSel.active) e.preventDefault(); }, { passive: false });
+    list.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        const row = e.target.closest(".playlist-item");
+        if (!row || e.target.closest("button")) return;
+        const isMouse = (e.pointerType || "mouse") === "mouse";
+        favDragSel = { row, active: false, last: null, timer: 0, sx: e.clientX, sy: e.clientY, isMouse };
+        if (!isMouse) {
+            favDragSel.timer = setTimeout(() => {
+                if (favDragSel && !favDragSel.active) activate(favDragSel.row);
+            }, 260);
+        }
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+    });
+}
+
+export function isFavDragJustEnded() {
+    return Date.now() - favDragEndedAt < 300;
+}
+
+export function toggleFavoriteSelection(index, state, dom, callbacks = {}) {    const i = Number(index);
     if (!Number.isInteger(i) || i < 0) return;
     if (favSelected.has(i)) favSelected.delete(i);
     else favSelected.add(i);
@@ -1464,7 +1915,25 @@ export function initFavoriteEnhancements(state, dom, callbacks = {}) {
     }
     if (batchMoveBtn) batchMoveBtn.addEventListener("click", () => batchMoveSelected(state, dom, favoriteCallbacks));
     if (batchAddBtn) batchAddBtn.addEventListener("click", () => batchAddSelectedToPlaylist(state, dom, favoriteCallbacks));
+    const batchDownloadBtn = document.getElementById("favBatchDownloadBtn");
+    if (batchDownloadBtn) batchDownloadBtn.addEventListener("click", () => batchDownloadSelected(state, dom));
     if (batchExitBtn) batchExitBtn.addEventListener("click", () => setFavoriteBatchMode(false, state, dom, favoriteCallbacks));
+
+    function batchDownloadSelected(st, dm) {
+        if (!favSelected.size) {
+            showNotification("请先勾选要下载的歌曲", "info", dm);
+            return;
+        }
+        const songs = Array.from(favSelected)
+            .sort((a, b) => a - b)
+            .map((i) => (st.favoriteSongs || [])[i])
+            .filter((s) => s && s.name);
+        if (!songs.length) {
+            showNotification("选中的歌曲无法下载", "warning", dm);
+            return;
+        }
+        openBatchDownloadDialog(songs, dm, "each", st.playbackQuality || "320");
+    }
 
     if (dom.favoriteItems) {
         // 封面墙卡片点击 / 取消收藏
