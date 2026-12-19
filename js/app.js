@@ -46,7 +46,8 @@ import {
     clearLyricsIfLibraryEmpty,
     clearLyricsContent,
     scrollToCurrentLyric,
-    initDesktopLyricsInteractions
+    initDesktopLyricsInteractions,
+    crossSourceLookup
 } from "./features/lyrics.js";
 import {
     initSettings,
@@ -357,6 +358,20 @@ export async function updateCurrentSongInfo(song, options = {}) {
         : (song.artist || "未知艺术家");
 
     if (loadArtwork) {
+        // 跨源封面兜底：非网易云源解析失败/无字段时，用网易云反查命中歌曲的封面
+        const applyCrossCover = async (target, cKey) => {
+            try {
+                const hit = await crossSourceLookup(target);
+                if (hit && hit.pic && state.currentSong === target) {
+                    const finalPicUrl = optimizeCoverUrl(hit.pic);
+                    coverPicMemoryCache.set(cKey, finalPicUrl);
+                    setAlbumCoverImage(finalPicUrl, dom, state);
+                    scheduleDeferredPaletteUpdate(finalPicUrl, state, dom, {}, debugLog);
+                    return true;
+                }
+            } catch (_) { /* ignore */ }
+            return false;
+        };
         try {
             const cacheKey = `${song.source || 'netease'}_${song.pic_id || song.id}`;
             const isDirectUrl = (val) => typeof val === "string" && (val.startsWith("http://") || val.startsWith("https://") || val.startsWith("//"));
@@ -382,7 +397,30 @@ export async function updateCurrentSongInfo(song, options = {}) {
                 setAlbumCoverImage(finalPicUrl, dom, state);
                 scheduleDeferredPaletteUpdate(finalPicUrl, state, dom, {}, debugLog);
             }
-            // 4. 确实没有直链时，才向后端请求 types=pic 解析
+            // 4. JOOX 封面有固定直链规律，直接拼 URL，绕开常宕机的 gdstudio 中转
+            else if (String(song.source || "").toLowerCase() === "joox") {
+                const picId = String(song.pic_id ?? "").trim();
+                const urlId = String(song.url_id ?? song.id ?? "").trim();
+                const raw = /^[0-9a-f]{16}$/i.test(picId) ? picId : (picId || urlId);
+                const direct = raw ? `https://image.joox.com/JOOXcover/0/${encodeURIComponent(raw)}/400` : "";
+                const probe = (u) => new Promise((resolve) => {
+                    if (!u) { resolve(false); return; }
+                    const im = new Image();
+                    const timer = setTimeout(() => resolve(false), 6000);
+                    im.onload = () => { clearTimeout(timer); resolve(true); };
+                    im.onerror = () => { clearTimeout(timer); resolve(false); };
+                    im.referrerPolicy = "no-referrer";
+                    im.src = u;
+                });
+                if (direct && await probe(direct)) {
+                    coverPicMemoryCache.set(cacheKey, direct);
+                    setAlbumCoverImage(direct, dom, state);
+                    scheduleDeferredPaletteUpdate(direct, state, dom, {}, debugLog);
+                } else if (!(await applyCrossCover(song, cacheKey))) {
+                    showAlbumCoverPlaceholder(dom, state);
+                }
+            }
+            // 5. 确实没有直链时，才向后端请求 types=pic 解析
             else if (song.pic_id) {
                 const picUrl = API.getPicUrl(song);
                 debugLog(`[封面请求] 解析接口: ${picUrl}`);
@@ -394,10 +432,10 @@ export async function updateCurrentSongInfo(song, options = {}) {
                     coverPicMemoryCache.set(cacheKey, finalPicUrl);
                     setAlbumCoverImage(finalPicUrl, dom, state);
                     scheduleDeferredPaletteUpdate(finalPicUrl, state, dom, {}, debugLog);
-                } else {
+                } else if (!(await applyCrossCover(song, cacheKey))) {
                     showAlbumCoverPlaceholder(dom, state);
                 }
-            } else {
+            } else if (!(await applyCrossCover(song, cacheKey))) {
                 showAlbumCoverPlaceholder(dom, state);
             }
         } catch (e) {

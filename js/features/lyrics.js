@@ -213,6 +213,73 @@ export function syncLyrics(state, dom) {
 
 const lyricsMemoryCache = new Map();
 
+/* 跨源兜底：非网易云源（JOOX/酷我等）的上游中转宕机时，
+   按「歌名+歌手」在网易云反查同曲，歌词与封面均可复用该命中结果 */
+const crossSourceCache = new Map(); // key -> { hit, ts }
+const CROSS_SOURCE_TTL = 10 * 60 * 1000;
+
+function normCrossText(v) {
+    return String(v || "").toLowerCase().replace(/[\s\p{P}·]/gu, "");
+}
+
+export async function crossSourceHits(song) {
+    if (!song || typeof song !== "object") return [];
+    const source = String(song.source || "netease").toLowerCase();
+    if (source === "netease") return [];
+    const name = String(song.name || "").trim();
+    if (!name) return [];
+    const key = `${source}_${song.lyric_id || song.id || name}`;
+    const cached = crossSourceCache.get(key);
+    if (cached && Array.isArray(cached.hits) && Date.now() - cached.ts < (cached.hits.length ? CROSS_SOURCE_TTL : 60000)) return cached.hits;
+    const artist = Array.isArray(song.artist) ? song.artist.join(" ") : String(song.artist || song.artists || "");
+    const cleanName = name.replace(/[（(【\[|].*$/, "").trim();
+    let hits = [];
+    try {
+        const results = await API.search(`${cleanName} ${artist}`.trim(), "netease", 12, 1);
+        const list = Array.isArray(results) ? results.filter((s) => s && s.id) : [];
+        const target = normCrossText(name);
+        const targetBase = normCrossText(cleanName);
+        const baseOf = (n) => normCrossText(String(n || "").replace(/[（(【\[|].*$/, ""));
+        const seen = new Set();
+        hits = list.filter((s) => {
+            const nn = normCrossText(s.name);
+            return nn === target || (targetBase && (nn === targetBase || baseOf(s.name) === targetBase));
+        }).filter((s) => {
+            if (seen.has(String(s.id))) return false;
+            seen.add(String(s.id));
+            return true;
+        });
+    } catch (_) {
+        hits = [];
+    }
+    crossSourceCache.set(key, { hits, ts: Date.now() });
+    return hits;
+}
+
+/* 封面等单值场景取首个命中 */
+export async function crossSourceLookup(song) {
+    const hits = await crossSourceHits(song);
+    return hits[0] || null;
+}
+
+/* 跨源歌词整体失败的短缓存：避免反复切歌/重试打爆搜索接口 */
+const crossLyricFailed = new Map(); // songKey -> ts
+
+async function fetchCrossLyric(song) {
+    const failKey = `${song.source || "netease"}_${song.lyric_id || song.id || song.name || ""}`;
+    const failedAt = crossLyricFailed.get(failKey);
+    if (failedAt && Date.now() - failedAt < 300000) return null;
+    const hits = await crossSourceHits(song);
+    for (const hit of hits.slice(0, 4)) {
+        try {
+            const data = await API.fetchJson(API.getLyric({ ...hit, source: "netease" }));
+            if (data && data.lyric) return { lyric: data.lyric, trans: data.tlyric || "" };
+        } catch (_) { /* 试下一个候选 */ }
+    }
+    crossLyricFailed.set(failKey, Date.now());
+    return null;
+}
+
 // 预取下一首歌词：只填内存缓存不动 DOM，切歌时 loadLyrics 直接命中实现秒出
 export async function prefetchLyrics(song) {
     if (!song) return;
@@ -269,6 +336,19 @@ export async function loadLyrics(song, state, dom, debugLogger = null, retried =
             displayLyrics(state, dom);
             log(`[歌词解析] 加载成功，共 ${state.lyricsData.length} 行歌词`);
         } else {
+            // 本源无词 → 跨源反查网易云兜底（JOOX 等源上游常缺歌词）
+            const cross = await fetchCrossLyric(song);
+            if (cross && state.currentSong === song) {
+                lyricsMemoryCache.set(cacheKey, cross);
+                parseLyrics(cross.lyric, state, cross.trans);
+                if (dom.lyrics) {
+                    dom.lyrics.classList.remove("empty");
+                    dom.lyrics.dataset.placeholder = "default";
+                }
+                displayLyrics(state, dom);
+                log(`[歌词兜底] 已跨源反查网易云，共 ${state.lyricsData.length} 行歌词`);
+                return;
+            }
             setLyricsContentHtml("<div>暂无歌词</div>", dom);
             if (dom.lyrics) {
                 dom.lyrics.classList.add("empty");
@@ -279,6 +359,21 @@ export async function loadLyrics(song, state, dom, debugLogger = null, retried =
             log("[歌词解析] 接口返回空，暂无歌词数据");
         }
     } catch (error) {
+        // 非网易云源失败多半是上游中转宕机：立即跨源反查，不等无意义的重试
+        if (String(song.source || "netease").toLowerCase() !== "netease") {
+            const cross = await fetchCrossLyric(song);
+            if (cross && state.currentSong === song) {
+                lyricsMemoryCache.set(cacheKey, cross);
+                parseLyrics(cross.lyric, state, cross.trans);
+                if (dom.lyrics) {
+                    dom.lyrics.classList.remove("empty");
+                    dom.lyrics.dataset.placeholder = "default";
+                }
+                displayLyrics(state, dom);
+                log(`[歌词兜底] 本源加载失败，已跨源反查网易云`);
+                return;
+            }
+        }
         // 中转/网络瞬断自动重试一次，避免间歇性 502 直接显示加载失败
         if (!retried) {
             log("[歌词重试] 首次加载失败，2.5 秒后自动重试…");

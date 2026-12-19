@@ -103,6 +103,9 @@ export function initPlaybackRecovery(state, dom, getCallbacks) {
                 const next = Object.assign({}, song, {
                     id: String(fallback.song.id),
                     url_id: fallback.song.url_id || fallback.song.id,
+                    lyric_id: fallback.song.lyric_id || fallback.song.id,
+                    pic_id: fallback.song.pic_id ?? "",
+                    pic: fallback.song.pic ?? "",
                     source: fallback.song.source || "netease",
                 });
                 state.currentSong = next;
@@ -505,6 +508,9 @@ export async function playSong(song, options = {}, state, dom, callbacks = {}, d
                         song = Object.assign({}, song, {
                             id: fallback.song.id,
                             url_id: fallback.song.url_id || fallback.song.id,
+                            lyric_id: fallback.song.lyric_id || fallback.song.id,
+                            pic_id: fallback.song.pic_id ?? "",
+                            pic: fallback.song.pic ?? "",
                             source: fallback.song.source || "netease"
                         });
                         // 换源成功：同步当前歌曲状态并重新调度封面/歌词（新源的封面可能不同）
