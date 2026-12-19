@@ -166,6 +166,13 @@ export function updatePlaylistActionStates(state, dom) {
         dom.mobileClearPlaylistBtn.disabled = !hasSongs;
         dom.mobileClearPlaylistBtn.setAttribute("aria-disabled", hasSongs ? "false" : "true");
     }
+    ["sortPlaylistBtn", "dedupePlaylistBtn"].forEach((id) => {
+        const btn = document.getElementById(id);
+        if (btn) {
+            btn.disabled = !hasSongs;
+            btn.setAttribute("aria-disabled", hasSongs ? "false" : "true");
+        }
+    });
 }
 
 export function updatePlaylistHighlight(state, dom) {
@@ -207,8 +214,10 @@ export function updatePlaylistHighlight(state, dom) {
         }
     }
 
-    items.forEach((item, index) => {
-        const isCurrent = (index === targetIndex);
+    items.forEach((item) => {
+        // 队列视图会重排 DOM，必须按 data-index 匹配而不是 DOM 顺序
+        const itemIndex = Number(item.dataset.index);
+        const isCurrent = (itemIndex === targetIndex);
         item.classList.toggle("current", isCurrent);
         item.setAttribute("aria-current", isCurrent ? "true" : "false");
         item.setAttribute("aria-pressed", isCurrent ? "true" : "false");
@@ -220,14 +229,21 @@ function playlistItemHtml(song, index) {
         ? song.artist.join(", ")
         : (song.artist || "未知艺术家");
     const songKey = getSongKey(song) || `playlist-${index}`;
+    let durationText = "";
+    const rawDur = Number(song.duration);
+    if (Number.isFinite(rawDur) && rawDur > 0) {
+        const sec = rawDur > 10000 ? Math.round(rawDur / 1000) : Math.round(rawDur);
+        durationText = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+    }
     return `
         <div class="playlist-item" data-index="${index}" role="button" tabindex="0" aria-label="播放 ${song.name}" data-favorite-key="${songKey}">
             ${songCoverHtml(song)}
             <div class="playlist-item-info">
                 <span class="playlist-item-title">${song.name}</span>
-                <span class="playlist-item-artist"> - ${artistValue}</span>
+                <span class="playlist-item-artist">${artistValue}</span>
                 ${song.radio ? '<span class="playlist-item-radio" title="电台推荐">📻</span>' : ""}
             </div>
+            ${durationText ? `<span class="playlist-item-duration">${durationText}</span>` : ""}
             <div class="playlist-item-actions" role="toolbar" aria-label="歌曲操作">
                 <button class="playlist-item-favorite favorite-toggle" type="button" data-playlist-action="favorite" data-index="${index}" data-favorite-key="${songKey}" title="收藏" aria-label="收藏">
                     <i class="fa-regular fa-heart"></i>
@@ -246,7 +262,7 @@ export function renderPlaylist(state, dom, callbacks = {}) {
     if (!dom.playlistItems) return;
 
     if (!Array.isArray(state.playlistSongs) || state.playlistSongs.length === 0) {
-        if (dom.playlist) dom.playlist.classList.add("empty");
+        if (dom.playlist) { dom.playlist.classList.add("empty"); dom.playlist.setAttribute("data-count", "0"); }
         dom.playlistItems.innerHTML = "";
         if (typeof callbacks.savePlayerState === "function") callbacks.savePlayerState();
         if (typeof callbacks.updateFavoriteIcons === "function") callbacks.updateFavoriteIcons();
@@ -257,7 +273,47 @@ export function renderPlaylist(state, dom, callbacks = {}) {
     }
 
     if (dom.playlist) dom.playlist.classList.remove("empty");
-    const playlistHtml = state.playlistSongs.map((song, index) => playlistItemHtml(song, index)).join("");
+    const total = state.playlistSongs.length;
+    if (dom.playlist) dom.playlist.setAttribute("data-count", String(total));
+    const mode = state.playMode || "list";
+    // 按当前正在播放的歌曲在播放列表中的真实位置识别（不依赖 currentList 字段）
+    let cur = -1;
+    if (total > 0 && state.currentSong) {
+        const curKey = getSongKey(state.currentSong);
+        if (curKey) cur = state.playlistSongs.findIndex((s) => getSongKey(s) === curKey);
+        if (cur < 0 && state.currentSong.id != null) cur = state.playlistSongs.findIndex((s) => String(s.id) === String(state.currentSong.id));
+        if (cur < 0 && state.currentSong.name) cur = state.playlistSongs.findIndex((s) => s.name === state.currentSong.name);
+    }
+    if (cur < 0 && Number.isInteger(state.currentTrackIndex) && state.currentTrackIndex >= 0 && state.currentTrackIndex < total) cur = state.currentTrackIndex;
+    const hasCurrent = cur >= 0;
+    let playlistHtml = "";
+    if (hasCurrent) {
+        // 播放队列视图：正在播放置顶，下面按当前播放模式的真实顺序排列接下来要听的歌
+        const rest = [];
+        for (let k = 1; k < total; k++) rest.push((cur + k) % total);
+        let order = [cur, ...rest];
+        if (mode === "random" && rest.length > 1) {
+            if (!Array.isArray(state.queueShuffleOrder) || state.queueShuffleOrder.length !== total || state.queueShuffleOrder[0] !== cur) {
+                const shuffled = rest.slice();
+                for (let i = shuffled.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1));
+                    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+                }
+                state.queueShuffleOrder = [cur, ...shuffled];
+            }
+            order = state.queueShuffleOrder.slice();
+        } else {
+            state.queueShuffleOrder = null;
+        }
+        const modeLabel = mode === "random" ? "接下来播放 · 随机顺序" : (mode === "single" ? "单曲循环：接下来将重复当前歌曲" : "接下来播放");
+        order.forEach((idx, pos) => {
+            if (pos === 0) playlistHtml += `<div class="queue-divider queue-divider--now"><i class="fas fa-volume-up"></i> 正在播放</div>`;
+            else if (pos === 1) playlistHtml += `<div class="queue-divider">${modeLabel}</div>`;
+            playlistHtml += playlistItemHtml(state.playlistSongs[idx], idx);
+        });
+    } else {
+        playlistHtml = state.playlistSongs.map((song, index) => playlistItemHtml(song, index)).join("");
+    }
 
     dom.playlistItems.innerHTML = playlistHtml;
     requestSongCovers(state.playlistSongs);
@@ -626,4 +682,72 @@ export function handleImportPlaylistChange(event, state, dom, callbacks = {}) {
     };
 
     reader.readAsText(file, "utf-8");
+}
+
+/* 播放列表排序：by = "added"(默认/撤销) | "name" | "artist" | "duration" */
+export function sortPlaylist(state, dom, callbacks = {}, by = "name") {
+    const list = Array.isArray(state.playlistSongs) ? state.playlistSongs.slice() : [];
+    if (list.length < 2) return;
+    const artistOf = (s) => {
+        const a = s.artist ?? s.artists;
+        return (Array.isArray(a) ? a.join(" ") : String(a || "")).toLowerCase();
+    };
+    const nameOf = (s) => String(s.name || "").toLowerCase();
+    if (!state.__playlistOriginalOrder) state.__playlistOriginalOrder = state.playlistSongs.slice();
+    let sorted;
+    if (by === "added") {
+        sorted = state.__playlistOriginalOrder.slice();
+    } else {
+        sorted = list.sort((x, y) => {
+            if (by === "name") return nameOf(x).localeCompare(nameOf(y), "zh");
+            if (by === "artist") return artistOf(x).localeCompare(artistOf(y), "zh") || nameOf(x).localeCompare(nameOf(y), "zh");
+            if (by === "duration") return (Number(y.duration) || 0) - (Number(x.duration) || 0);
+            return 0;
+        });
+    }
+    // 重映射当前播放索引
+    const curKey = state.currentSong ? getSongKey(state.currentSong) : null;
+    state.playlistSongs = sorted;
+    if (curKey) {
+        const ni = sorted.findIndex((s) => getSongKey(s) === curKey);
+        if (ni >= 0) state.currentTrackIndex = ni;
+    }
+    renderPlaylist(state, dom, callbacks);
+    if (typeof callbacks.savePlayerState === "function") callbacks.savePlayerState();
+}
+
+/* 播放列表去重：按 songKey 保留首次出现，移除后续重复项 */
+export function dedupePlaylist(state, dom, callbacks = {}) {
+    const list = Array.isArray(state.playlistSongs) ? state.playlistSongs : [];
+    if (list.length < 2) return 0;
+    const seen = new Set();
+    const kept = [];
+    list.forEach((s) => {
+        const k = getSongKey(s);
+        if (!k) { kept.push(s); return; }
+        if (seen.has(k)) return;
+        seen.add(k);
+        kept.push(s);
+    });
+    const removed = list.length - kept.length;
+    if (removed <= 0) return 0;
+    const curKey = state.currentSong ? getSongKey(state.currentSong) : null;
+    state.playlistSongs = kept;
+    if (curKey) {
+        const ni = kept.findIndex((s) => getSongKey(s) === curKey);
+        if (ni >= 0) state.currentTrackIndex = ni;
+    }
+    if (state.__playlistOriginalOrder) {
+        const oSeen = new Set();
+        state.__playlistOriginalOrder = state.__playlistOriginalOrder.filter((s) => {
+            const k = getSongKey(s);
+            if (!k) return true;
+            if (oSeen.has(k)) return false;
+            oSeen.add(k);
+            return true;
+        });
+    }
+    renderPlaylist(state, dom, callbacks);
+    if (typeof callbacks.savePlayerState === "function") callbacks.savePlayerState();
+    return removed;
 }

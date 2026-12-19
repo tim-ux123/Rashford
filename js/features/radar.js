@@ -118,10 +118,12 @@ export async function buildRadarRecommendations(state, options = {}) {
     });
     const historyKeys = new Set(readRadarHistory());
 
-    // 选中的榜单
-    const selectedGenres = Array.isArray(state?.radarSettings?.genres) && state.radarSettings.genres.length > 0
-        ? state.radarSettings.genres
-        : DEFAULT_RADAR_GENRES;
+    // 选中的榜单（options.genresOverride 可临时指定单个榜单，如侧边栏快捷入口）
+    const selectedGenres = Array.isArray(options.genresOverride) && options.genresOverride.length > 0
+        ? options.genresOverride
+        : (Array.isArray(state?.radarSettings?.genres) && state.radarSettings.genres.length > 0
+            ? state.radarSettings.genres
+            : DEFAULT_RADAR_GENRES);
     let charts = RADAR_PLAYLISTS.filter((p) => selectedGenres.includes(p.name) || selectedGenres.includes(p.id));
     if (!charts.length) charts = RADAR_PLAYLISTS.slice(0, 3);
 
@@ -438,6 +440,7 @@ async function refreshRadarList(refs) {
         const result = await buildRadarRecommendations(state, {
             debugLog: callbacks.debugLog,
             excludeExtra: refs.sessionShownKeys,
+            genresOverride: refs.ctx && refs.ctx.genresOverride ? refs.ctx.genresOverride : null,
         });
         if (!result || !Array.isArray(result.songs) || result.songs.length === 0) {
             const failed = result && result.error === "charts_failed";
@@ -537,9 +540,9 @@ async function importRadarSelection(refs, { play }) {
 /**
  * 打开探索雷达预览弹窗（供 app.js 的 exploreOnlineMusic 调用）
  */
-export async function openRadarExplorer({ state, dom, callbacks = {} }) {
+export async function openRadarExplorer({ state, dom, callbacks = {}, genresOverride = null }) {
     const refs = ensureRadarModal();
-    refs.ctx = { state, dom, callbacks };
+    refs.ctx = { state, dom, callbacks, genresOverride };
     refs.sessionShownKeys = new Set();
     refs.items = [];
     refs.selected = new Set();

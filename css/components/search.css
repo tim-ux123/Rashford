@@ -1562,19 +1562,17 @@ body.mobile-view .search-result-cover {
     }
 }
 
-/* ─── 独立搜索页桌面端：覆盖紧凑布局(88vw/分栏)的尺寸与网格，让搜索页铺满容器 ─── */
+/* ─── 独立搜索页桌面端：尺寸与网格，让搜索页铺满容器 ─── */
 .container.search-mode,
-body.layout-compact .container.search-mode,
-body.layout-compact .container.search-mode .search-area,
-body.layout-compact .container.search-mode .search-area.spotlight-card {
+.container.search-mode .search-area,
+.container.search-mode .search-area.spotlight-card {
     grid-template-areas: "search" !important;
     grid-template-columns: 1fr !important;
     grid-template-rows: 1fr !important;
 }
 
 @media (min-width: 821px) {
-    .container.search-mode,
-    body.layout-compact .container.search-mode {
+    .container.search-mode {
         width: min(1520px, 96vw) !important;
         max-width: 96vw !important;
         height: 90vh !important;
@@ -1692,8 +1690,7 @@ body.search-drag-selecting * {
 }
 
 /* ─── 独立搜索页：锁死横向宽度，防止超长文本把网格列撑宽（min-content 溢出）─── */
-.container.search-mode,
-body.layout-compact .container.search-mode {
+.container.search-mode {
     grid-template-columns: minmax(0, 1fr) !important;
 }
 

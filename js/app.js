@@ -22,6 +22,7 @@ import {
     setRemoteSyncEnabled,
     isRemoteSyncEnabled,
     syncLocalDataToCloud,
+    persistStorageItems,
     preferHttpsUrl
 } from "./core/storage.js";
 import {
@@ -50,13 +51,14 @@ import {
 import {
     initSettings,
     showNotification,
-    applySettingsToUI
+    applySettingsToUI,
+    openSettingsModal
 } from "./features/settings.js";
-import { initSleepTimer } from "./features/sleep-timer.js";
 import { initFullscreenLyrics } from "./features/lyrics-fullscreen.js";
 import { initKeyboardShortcuts } from "./features/keyboard-shortcuts.js";
 import { initPlaybackSpeed } from "./features/playback-speed.js";
 import { initRadio } from "./features/radio.js";
+import { openListenStats, openListenHistory, openSceneRadio, toggleSpectrum, openDailyRec, openBlindBox, openHeartRadio, toggleSleepTimer, reloadSyncedStats, initFunTools } from "./features/fun-tools.js";
 import { openRadarExplorer } from "./features/radar.js";
 import { initPrefetch } from "./features/prefetch.js";
 import {
@@ -84,7 +86,9 @@ import {
     removeFromPlaylist,
     exportPlaylist,
     handleImportPlaylistChange,
-    updateAllTabsIndicators
+    updateAllTabsIndicators,
+    sortPlaylist,
+    dedupePlaylist
 } from "./features/playlist.js";
 import {
     ensureFavoriteSongsArray,
@@ -102,7 +106,8 @@ import {
     isFavoriteBatchMode,
     toggleFavoriteSelection,
     initFavoriteEnhancements
-} from "./features/favorites.js";
+} from "./features/favorites.js?v=20261219c";
+
 import {
     toggleSearchMode,
     showSearchResults,
@@ -142,7 +147,8 @@ import {
     downloadSong,
     formatTime,
     resetPlayerToIdle,
-    cancelPendingPlayback
+    cancelPendingPlayback,
+    initPlaybackRecovery
 } from "./core/audio.js";
 import { initMediaSession } from "./core/media-session.js";
 
@@ -221,6 +227,69 @@ export async function prefetchCover(song) {
     }
 }
 
+// 应用式外壳：顶部问候语 + 底部播放条当前歌曲 + 侧边栏歌单列表
+function updateSidebarShell() {
+    try {
+        const greet = document.getElementById("topbarGreeting");
+        if (greet) {
+            const h = new Date().getHours();
+            const hi = h < 5 ? "夜深了" : h < 11 ? "上午好" : h < 14 ? "中午好" : h < 18 ? "下午好" : "晚上好";
+            greet.textContent = `Hi，${hi}`;
+        }
+        const song = state.currentSong;
+        const pn = document.getElementById("playerNow");
+        if (pn) {
+            if (!song) {
+                pn.classList.remove("has-song");
+            } else {
+                pn.classList.add("has-song");
+                const t = document.getElementById("pnTitle");
+                const a = document.getElementById("pnArtist");
+                const c = document.getElementById("pnCover");
+                if (t) t.textContent = song.name || "未知歌曲";
+                if (a) a.textContent = Array.isArray(song.artist) ? song.artist.join(" / ") : (song.artist || "未知艺术家");
+                if (c) {
+                    const url = state.currentArtworkUrl || "";
+                    const cur = c.querySelector("img");
+                    if (url && /^(https?:|\/)/i.test(url)) {
+                        if (cur) {
+                            if (cur.getAttribute("src") !== url) cur.src = url;
+                        } else {
+                            const img = document.createElement("img");
+                            img.alt = "";
+                            img.src = url;
+                            img.addEventListener("error", () => img.remove(), { once: true });
+                            c.innerHTML = "";
+                            c.appendChild(img);
+                        }
+                    } else if (!cur) {
+                        c.innerHTML = '<i class="fas fa-music"></i>';
+                    }
+                }
+            }
+        }
+        const pl = Array.isArray(state.playlistSongs) ? state.playlistSongs : [];
+        const fav = Array.isArray(state.favoriteSongs) ? state.favoriteSongs : [];
+        const stats = document.getElementById("sbStats");
+        if (stats) stats.textContent = `播放列表 ${pl.length} 首 · 收藏 ${fav.length} 首`;
+        const esc = (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+        // 雷达榜单快捷入口
+        const chartEl = document.getElementById("sbChartList");
+        if (chartEl) {
+            chartEl.innerHTML = RADAR_PLAYLISTS.map((p) => `<button type="button" class="sb-chart" data-sb-chart="${esc(p.name)}" title="${esc(p.description || p.name)}"><i class="fas fa-trophy"></i><span>${esc(p.name)}</span></button>`).join("");
+        }
+        // 队列抽屉打开且处于队列视图时，切歌后刷新「正在播放 / 接下来播放」顺序
+        const c = dom.container;
+        if (c && c.classList.contains("playlist-drawer-open") && !c.classList.contains("playlist-drawer-fav") && Array.isArray(state.playlistSongs) && state.playlistSongs.length > 0) {
+            if (!window.__rfQueueRendering) {
+                window.__rfQueueRendering = true;
+                try { renderPlaylist(state, dom, getPlaylistCallbacks()); } catch (_) { /* ignore */ }
+                window.__rfQueueRendering = false;
+            }
+        }
+    } catch (e) { /* 侧边栏同步失败不影响播放 */ }
+}
+
 // 独立搜索页底部迷你播放条：同步当前歌曲封面/歌名/播放状态/进度
 function updateSearchMiniPlayer() {
     const bar = document.getElementById("searchMiniPlayer");
@@ -258,6 +327,7 @@ function updateSearchMiniPlayer() {
     }
     const audio = dom.audioPlayer;
     bar.classList.toggle("is-playing", Boolean(audio && !audio.paused));
+    updateSidebarShell();
 }
 
 function updateSearchMiniProgress() {
@@ -804,53 +874,91 @@ function setupEventHandlers() {
     }
 
     // 音量与进度条
+    const volumeContainer = dom.volumeContainer || (dom.volumeSlider ? dom.volumeSlider.closest(".volume-container") : null) || document.getElementById("volumeContainer");
+    const volumeTip = dom.volumeTip || document.getElementById("volumeTip");
+    const updateVolumeTip = () => {
+        if (!volumeTip) return;
+        const v = Number.isFinite(state.volume) ? state.volume : (dom.audioPlayer ? dom.audioPlayer.volume : 0);
+        volumeTip.textContent = v <= 0 ? "已静音" : `${Math.round(v * 100)}%`;
+    };
+    const applyVolume = (target, options = {}) => {
+        const raw = Number(target);
+        const clamped = Math.min(Math.max(Number.isFinite(raw) ? raw : 0.8, 0), 1);
+        if (dom.audioPlayer) dom.audioPlayer.volume = clamped;
+        state.volume = clamped;
+        if (clamped > 0) state.previousVolume = clamped;
+        if (dom.volumeSlider) dom.volumeSlider.value = String(clamped);
+        updateVolumeSliderBackground(dom, clamped);
+        updateVolumeIcon(dom, clamped);
+        updateVolumeTip();
+        safeSetLocalStorage("playerVolume", String(clamped));
+        if (clamped === 0 && options.notifyMuted) {
+            showNotification("🔇 已静音", "info", dom);
+        }
+        return clamped;
+    };
     const toggleMute = () => {
         const currentVolume = Number.isFinite(state.volume) ? state.volume : (dom.audioPlayer ? dom.audioPlayer.volume : 0.8);
         if (currentVolume > 0) {
             // 当前非静音 -> 静音并记住当前音量
             state.previousVolume = currentVolume;
-            const targetVolume = 0;
-            if (dom.audioPlayer) dom.audioPlayer.volume = targetVolume;
-            state.volume = targetVolume;
-            if (dom.volumeSlider) dom.volumeSlider.value = "0";
-            updateVolumeSliderBackground(dom, targetVolume);
-            updateVolumeIcon(dom, targetVolume);
-            safeSetLocalStorage("playerVolume", "0");
+            applyVolume(0, { notifyMuted: true });
         } else {
             // 当前静音 -> 恢复之前的音量
             const restoreVolume = (Number.isFinite(state.previousVolume) && state.previousVolume > 0) ? state.previousVolume : 0.8;
-            if (dom.audioPlayer) dom.audioPlayer.volume = restoreVolume;
-            state.volume = restoreVolume;
-            if (dom.volumeSlider) dom.volumeSlider.value = String(restoreVolume);
-            updateVolumeSliderBackground(dom, restoreVolume);
-            updateVolumeIcon(dom, restoreVolume);
-            safeSetLocalStorage("playerVolume", String(restoreVolume));
+            applyVolume(restoreVolume);
         }
     };
+    updateVolumeTip();
 
     const volumeToggleTarget = dom.volumeIconWrap || dom.volumeIcon;
     if (volumeToggleTarget) {
-        volumeToggleTarget.addEventListener("click", toggleMute);
+        let muteClickTimer = null;
+        volumeToggleTarget.addEventListener("click", () => {
+            // 稍作延迟以区分双击：单击切换静音，双击也只切换一次（不会连点两次抵消）
+            if (muteClickTimer) return;
+            muteClickTimer = setTimeout(() => { muteClickTimer = null; toggleMute(); }, 220);
+        });
+        volumeToggleTarget.addEventListener("dblclick", (e) => {
+            e.preventDefault();
+            if (muteClickTimer) { clearTimeout(muteClickTimer); muteClickTimer = null; }
+            toggleMute();
+        });
         volumeToggleTarget.addEventListener("keydown", (e) => {
             if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
+                if (muteClickTimer) { clearTimeout(muteClickTimer); muteClickTimer = null; }
                 toggleMute();
             }
         });
     }
 
+    if (volumeContainer) {
+        // 滚轮调音量：向上 +5%，向下 -5%
+        volumeContainer.addEventListener("wheel", (e) => {
+            const delta = e.deltaY < 0 ? 0.05 : (e.deltaY > 0 ? -0.05 : 0);
+            if (!delta) return;
+            e.preventDefault();
+            const current = Number.isFinite(state.volume) ? state.volume : (dom.audioPlayer ? dom.audioPlayer.volume : 0.8);
+            const next = Math.round((current + delta) * 100) / 100;
+            applyVolume(next);
+        }, { passive: false });
+    }
+
     if (dom.volumeSlider) {
         dom.volumeSlider.addEventListener("input", (e) => {
             const volume = Number.parseFloat(e.target.value);
-            const clamped = Number.isFinite(volume) ? Math.min(Math.max(volume, 0), 1) : 0.8;
-            dom.audioPlayer.volume = clamped;
-            state.volume = clamped;
-            if (clamped > 0) {
-                state.previousVolume = clamped;
-            }
-            updateVolumeSliderBackground(dom, clamped);
-            updateVolumeIcon(dom, clamped);
-            safeSetLocalStorage("playerVolume", String(clamped));
+            applyVolume(volume);
+        });
+        // 拖动滑条期间保持展开，松手后恢复“离开即收起”
+        dom.volumeSlider.addEventListener("pointerdown", () => {
+            if (volumeContainer) volumeContainer.classList.add("is-expanded");
+        });
+        window.addEventListener("pointerup", () => {
+            if (volumeContainer) volumeContainer.classList.remove("is-expanded");
+        });
+        window.addEventListener("pointercancel", () => {
+            if (volumeContainer) volumeContainer.classList.remove("is-expanded");
         });
     }
 
@@ -867,6 +975,34 @@ function setupEventHandlers() {
             state.isSeeking = false;
             setAudioCurrentTime(value, state, dom);
         });
+
+        // 进度条悬停预览：时间点气泡 + 当前封面缩略图
+        const pbTip = document.createElement("div");
+        pbTip.className = "pb-hover-tip";
+        pbTip.hidden = true;
+        pbTip.innerHTML = '<img alt="" style="display:none"><span>00:00</span>';
+        dom.progressBar.parentElement.appendChild(pbTip);
+        const pbTipMove = (e) => {
+            const r = dom.progressBar.getBoundingClientRect();
+            const ratio = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+            const dur = Number.isFinite(dom.audioPlayer.duration) && dom.audioPlayer.duration > 0 ? dom.audioPlayer.duration : Number(dom.progressBar.max) || 0;
+            const span = pbTip.querySelector("span");
+            const img = pbTip.querySelector("img");
+            span.textContent = formatTime(dur * ratio);
+            const song = state.currentSong;
+            const pic = song && typeof song.pic === "string" ? song.pic.trim() : "";
+            if (pic && /^https?:/i.test(pic)) {
+                img.src = pic.includes("?param=") ? pic : `${pic}?param=120y120`;
+                img.style.display = "block";
+            } else {
+                img.style.display = "none";
+            }
+            pbTip.hidden = false;
+            pbTip.style.left = `${Math.min(Math.max(r.width * ratio, 44), Math.max(44, r.width - 44))}px`;
+        };
+        dom.progressBar.addEventListener("mouseenter", pbTipMove);
+        dom.progressBar.addEventListener("mousemove", pbTipMove);
+        dom.progressBar.addEventListener("mouseleave", () => { pbTip.hidden = true; });
     }
 
     // Audio 原生事件
@@ -1190,6 +1326,215 @@ function setupEventHandlers() {
                 }
             });
         }
+
+        // ===== 应用式外壳：左侧导航栏 + 顶部问候 + 底部当前歌曲 =====
+        updateSidebarShell();
+        const sbQuickStats = document.getElementById("sbQuickStats");
+        if (sbQuickStats) sbQuickStats.addEventListener("click", () => openListenStats({
+            state,
+            dom,
+            onPlayFavorites: async () => {
+                const favorites = Array.isArray(state.favoriteSongs) ? state.favoriteSongs : [];
+                if (!favorites.length) {
+                    showNotification("还没有收藏歌曲，先去搜几首喜欢的吧", "info", dom);
+                    return;
+                }
+                await playFavoriteSong(0);
+                showNotification("🎧 正在播放你的收藏，听歌统计会自动记录", "success", dom);
+            },
+        }));
+        const sbQuickRadar = document.getElementById("sbQuickRadar");
+        if (sbQuickRadar) sbQuickRadar.addEventListener("click", () => exploreOnlineMusic());
+        const sbQuickScene = document.getElementById("sbQuickScene");
+        if (sbQuickScene) sbQuickScene.addEventListener("click", () => openSceneRadio({
+            state,
+            dom,
+            onSongs: async (scene, songs) => {
+                try {
+                    const valid = (songs || []).filter((s) => s && s.name);
+                    if (!valid.length) { showNotification("没找到合适的歌曲，换个场景试试", "error", dom); return; }
+                    if (!Array.isArray(state.playlistSongs)) state.playlistSongs = [];
+                    const startIdx = state.playlistSongs.length;
+                    state.playlistSongs.push(...valid);
+                    try { renderPlaylist(state, dom, getPlaylistCallbacks()); } catch (_) { /* ignore */ }
+                    try { updateSidebarShell(); } catch (_) { /* ignore */ }
+                    await playPlaylistSong(startIdx);
+                    showNotification(`已为「${scene.name}」追加 ${valid.length} 首歌并开始播放`, "success", dom);
+                } catch (err) {
+                    showNotification("场景电台播放失败：" + (err && err.message ? err.message : "未知错误"), "error", dom);
+                }
+            },
+        }));
+        // ===== 右侧滑出抽屉（网易云风）：播放列表 / 收藏列表 =====
+        const setPlaylistDrawer = (open, tab) => {
+            if (!dom.container) return;
+            if (open) {
+                const wantFav = tab === "favorites";
+                if (wantFav) {
+                    // 收藏列表：独立居中面板，不再放进播放列表抽屉
+                    dom.container.classList.remove("playlist-drawer-open");
+                    dom.container.classList.add("favorites-modal-open");
+                    const t = document.getElementById("favoritesTab");
+                    if (t && !t.classList.contains("active")) t.click();
+                } else {
+                    dom.container.classList.remove("favorites-modal-open");
+                    dom.container.classList.add("playlist-drawer-open");
+                    const t = document.getElementById("playlistTab");
+                    if (t && !t.classList.contains("active")) t.click();
+                    // 每次打开都刷新「正在播放 / 接下来播放」队列顺序
+                    try { renderPlaylist(state, dom, getPlaylistCallbacks()); } catch (_) { /* ignore */ }
+                }
+            } else {
+                dom.container.classList.remove("playlist-drawer-open", "favorites-modal-open");
+            }
+        };
+        const isPlaylistDrawerOpen = () => Boolean(dom.container && (dom.container.classList.contains("playlist-drawer-open") || dom.container.classList.contains("favorites-modal-open")));
+        let pdScrim = document.getElementById("playlistDrawerScrim");
+        if (!pdScrim && dom.container) {
+            pdScrim = document.createElement("div");
+            pdScrim.className = "playlist-drawer-scrim";
+            pdScrim.id = "playlistDrawerScrim";
+            dom.container.appendChild(pdScrim);
+            pdScrim.addEventListener("click", () => setPlaylistDrawer(false));
+        }
+        if (dom.playlist && !document.getElementById("pdCloseBtn")) {
+            const closeBtn = document.createElement("button");
+            closeBtn.type = "button";
+            closeBtn.id = "pdCloseBtn";
+            closeBtn.className = "pd-close-btn";
+            closeBtn.title = "收起播放列表";
+            closeBtn.setAttribute("aria-label", "收起播放列表");
+            closeBtn.innerHTML = '<i class="fas fa-chevron-right"></i>';
+            closeBtn.addEventListener("click", () => setPlaylistDrawer(false));
+            dom.playlist.appendChild(closeBtn);
+        }
+        document.addEventListener("keydown", (e) => {
+            if (e.key !== "Escape" || state.isSearchMode) return;
+            if (isPlaylistDrawerOpen()) {
+                e.preventDefault();
+                setPlaylistDrawer(false);
+            }
+        }, true);
+        const pdToggleBtn = document.getElementById("pdToggleBtn");
+        if (pdToggleBtn) pdToggleBtn.addEventListener("click", () => setPlaylistDrawer(!isPlaylistDrawerOpen(), "playlist"));
+        const sbQuickFavorites = document.getElementById("sbQuickFavorites");
+        if (sbQuickFavorites) {
+            sbQuickFavorites.addEventListener("click", () => {
+                // 「我的收藏」= 查看全部收藏（重置分组筛选）并打开右侧抽屉
+                state.activeFavoriteFolder = "全部";
+                try { renderFavorites(state, dom, getFavoriteCallbacks()); } catch (err) { console.warn("打开收藏失败:", err); }
+                setPlaylistDrawer(true, "favorites");
+                updateSidebarShell();
+            });
+        }
+        const sbChartList = document.getElementById("sbChartList");
+        if (sbChartList) {
+            sbChartList.addEventListener("click", (e) => {
+                const btn = e.target.closest(".sb-chart");
+                if (!btn) return;
+                const chartName = btn.getAttribute("data-sb-chart") || "";
+                if (!chartName) return;
+                openRadarExplorer({ state, dom, callbacks: getRadarCallbacks(), genresOverride: [chartName] })
+                    .catch(() => showNotification("雷达榜单打开失败，请稍后重试", "error", dom));
+            });
+        }
+        // 左上角快捷入口：历史记录（原心动电台位置，数据来自听歌时长统计的最近播放）
+        const sbQuickHistory = document.getElementById("sbQuickHistory");
+        if (sbQuickHistory) sbQuickHistory.addEventListener("click", () => openListenHistory({
+            state,
+            dom,
+            onPlay: async (song) => {
+                try {
+                    if (!song || !song.name || !song.id) { showNotification("这条记录缺少歌曲信息，无法播放", "error", dom); return; }
+                    if (!Array.isArray(state.playlistSongs)) state.playlistSongs = [];
+                    let idx = state.playlistSongs.findIndex((s) => getSongKey(s) === getSongKey(song));
+                    if (idx === -1) {
+                        state.playlistSongs.push(song);
+                        idx = state.playlistSongs.length - 1;
+                        try { renderPlaylist(state, dom, getPlaylistCallbacks()); } catch (_) { /* ignore */ }
+                        try { updateSidebarShell(); } catch (_) { /* ignore */ }
+                    }
+                    await playPlaylistSong(idx);
+                    showNotification(`▶️ 回听历史记录：${song.name}`, "success", dom);
+                } catch (err) {
+                    showNotification("播放历史记录失败：" + (err && err.message ? err.message : "未知错误"), "error", dom);
+                }
+            },
+        }));
+        // 侧边栏功能绑定：每日推荐（按钮现已位于左上角快捷区）/ 听歌盲盒 / 频谱可视化（左下角）
+        const sbDailyBtn = document.getElementById("sbDailyBtn");
+        if (sbDailyBtn) sbDailyBtn.addEventListener("click", () => openDailyRec({
+            state,
+            dom,
+            onSongs: async (songs, startIdx) => {
+                try {
+                    const valid = (songs || []).filter((s) => s && s.name);
+                    if (!valid.length) { showNotification("今日推荐没有可播放的歌曲", "error", dom); return; }
+                    if (!Array.isArray(state.playlistSongs)) state.playlistSongs = [];
+                    const base = state.playlistSongs.length;
+                    state.playlistSongs.push(...valid);
+                    try { renderPlaylist(state, dom, getPlaylistCallbacks()); } catch (_) { /* ignore */ }
+                    try { updateSidebarShell(); } catch (_) { /* ignore */ }
+                    const offset = Math.max(0, Math.min(valid.length - 1, Number(startIdx) || 0));
+                    await playPlaylistSong(base + offset);
+                    showNotification(`🎵 今日推荐已加入播放列表（${valid.length} 首）`, "success", dom);
+                } catch (err) {
+                    showNotification("播放每日推荐失败：" + (err && err.message ? err.message : "未知错误"), "error", dom);
+                }
+            },
+        }));
+        const sbSpectrumBtn = document.getElementById("sbSpectrumBtn");
+        if (sbSpectrumBtn) sbSpectrumBtn.addEventListener("click", () => toggleSpectrum({ dom, button: sbSpectrumBtn }));
+        const sbBlindBoxBtn = document.getElementById("sbBlindBoxBtn");
+        if (sbBlindBoxBtn) sbBlindBoxBtn.addEventListener("click", () => openBlindBox({
+            state,
+            dom,
+            notify: showNotification,
+            onPick: async (song, tag) => {
+                try {
+                    if (!song || !song.name) return;
+                    if (!Array.isArray(state.playlistSongs)) state.playlistSongs = [];
+                    let idx = state.playlistSongs.findIndex((s) => getSongKey(s) === getSongKey(song));
+                    if (idx === -1) {
+                        state.playlistSongs.push(song);
+                        idx = state.playlistSongs.length - 1;
+                        try { renderPlaylist(state, dom, getPlaylistCallbacks()); } catch (_) { /* ignore */ }
+                        try { updateSidebarShell(); } catch (_) { /* ignore */ }
+                    }
+                    await playPlaylistSong(idx);
+                    showNotification(`🎲 盲盒抽到：${song.name}（来自${tag}）`, "success", dom);
+                } catch (err) {
+                    showNotification("盲盒播放失败，请稍后再试", "error", dom);
+                }
+            },
+        }));
+        // 睡眠定时：侧边栏与控制条月亮按钮共用同一个弹窗
+        const sbSleepBtn = document.getElementById("sbSleepBtn");
+        if (sbSleepBtn) sbSleepBtn.addEventListener("click", () => toggleSleepTimer({ state, dom, showNotification: (msg, type) => showNotification(msg, type, dom), button: sbSleepBtn }));
+        const transportSleepBtn = document.getElementById("sleepTimerBtn");
+        if (transportSleepBtn) transportSleepBtn.addEventListener("click", () => toggleSleepTimer({ state, dom, showNotification: (msg, type) => showNotification(msg, type, dom), button: transportSleepBtn }));
+        // 心动电台：以收藏（或播放列表）为种子，搜相似歌曲穿插追加并连播
+        const sbHeartBtn = document.getElementById("sbHeartBtn");
+        if (sbHeartBtn) sbHeartBtn.addEventListener("click", () => openHeartRadio({
+            state,
+            dom,
+            notify: (msg, type) => showNotification(msg, type, dom),
+            onSongs: async (songs) => {
+                try {
+                    const valid = (songs || []).filter((s) => s && s.name);
+                    if (!valid.length) { showNotification("这次没找到合适的相似歌曲", "info", dom); return; }
+                    if (!Array.isArray(state.playlistSongs)) state.playlistSongs = [];
+                    const startIdx = state.playlistSongs.length;
+                    state.playlistSongs.push(...valid);
+                    try { renderPlaylist(state, dom, getPlaylistCallbacks()); } catch (_) { /* ignore */ }
+                    try { updateSidebarShell(); } catch (_) { /* ignore */ }
+                    await playPlaylistSong(startIdx);
+                    showNotification(`💗 心动电台：已追加 ${valid.length} 首相似好歌`, "success", dom);
+                } catch (err) {
+                    showNotification("心动电台播放失败，请稍后再试", "error", dom);
+                }
+            },
+        }));
     }
 
     // 搜索结果列表内部事件委托（加载更多）
@@ -1209,10 +1554,7 @@ function setupEventHandlers() {
         dom.searchResultsList.addEventListener("click", handleLoadMoreClick);
     }
 
-    // 探索雷达
-    if (dom.loadOnlineBtn) {
-        dom.loadOnlineBtn.addEventListener("click", exploreOnlineMusic);
-    }
+    // 探索雷达（底部栏右下角按钮已移除，仅保留侧边栏快捷入口与移动端工具栏入口）
     if (dom.mobileExploreButton) {
         dom.mobileExploreButton.addEventListener("click", exploreOnlineMusic);
     }
@@ -1353,7 +1695,7 @@ function setupEventHandlers() {
                             savePlayerState,
                         }),
                         clearLyricsIfLibraryEmpty: () => clearLyricsIfLibraryEmpty(state, dom, isMobileView)
-                    });
+                    }, { fromFolderView: true });
                     return;
                 }
 
@@ -1427,6 +1769,33 @@ function setupEventHandlers() {
     if (dom.exportPlaylistBtn) {
         dom.exportPlaylistBtn.addEventListener("click", () => exportPlaylist(state, dom));
     }
+    // 播放列表排序 / 去重
+    const sortPlaylistBtn = document.getElementById("sortPlaylistBtn");
+    const plSortMenu = document.getElementById("plSortMenu");
+    if (sortPlaylistBtn && plSortMenu) {
+        sortPlaylistBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            plSortMenu.hidden = !plSortMenu.hidden;
+        });
+        plSortMenu.addEventListener("click", (e) => {
+            const btn = e.target.closest("[data-sort]");
+            if (!btn) return;
+            plSortMenu.hidden = true;
+            const mode = btn.getAttribute("data-sort");
+            sortPlaylist(state, dom, getPlaylistCallbacks(), mode);
+            showNotification(`↕️ ${btn.textContent.trim()}`, "success", dom);
+            try { updateSidebarShell(); } catch (_) { /* ignore */ }
+        });
+        document.addEventListener("click", (e) => {
+            if (!plSortMenu.hidden && !plSortMenu.contains(e.target) && !sortPlaylistBtn.contains(e.target)) plSortMenu.hidden = true;
+        });
+    }
+    const dedupePlaylistBtn = document.getElementById("dedupePlaylistBtn");
+    if (dedupePlaylistBtn) dedupePlaylistBtn.addEventListener("click", () => {
+        const removed = dedupePlaylist(state, dom, getPlaylistCallbacks());
+        showNotification(removed ? `✨ 已去除 ${removed} 首重复歌曲` : "没有发现重复歌曲", removed ? "success" : "info", dom);
+        if (removed) { try { updateSidebarShell(); } catch (_) { /* ignore */ } }
+    });
     if (dom.mobileExportPlaylistBtn) {
         dom.mobileExportPlaylistBtn.addEventListener("click", () => exportPlaylist(state, dom));
     }
@@ -1607,8 +1976,8 @@ function setupEventHandlers() {
 
         const startedInside = pointerDownInsideSearchArea;
         pointerDownInsideSearchArea = false;
-        // 独立搜索页：页面内部任意点击都不收起，只有返回按钮 / Esc / 点击容器外部空白才离开
-        if (startedInside || e.target.closest(".search-area")) {
+        // 独立搜索页：页面内部或侧边栏快捷入口的点击不收起，只有返回按钮 / Esc / 点击容器外部空白才离开
+        if (startedInside || e.target.closest(".search-area") || e.target.closest(".app-sidebar")) {
             return;
         }
 
@@ -1816,6 +2185,34 @@ export async function applyPersistentSnapshotFromRemote(data) {
             applySettingsToUI(dom, state);
         }
     }
+
+    // 听歌统计漫游：取累计量更大的一份，防止较旧云端快照覆盖本地新进度
+    if (typeof data["rashfordListenStats.v1"] === "string" && data["rashfordListenStats.v1"]) {
+        try {
+            const cloud = parseJSON(data["rashfordListenStats.v1"], null);
+            const local = parseJSON(safeGetLocalStorage("rashfordListenStats.v1"), null);
+            const score = (s) => (s && typeof s === "object") ? (Number(s.totalSec) || 0) + (Number(s.totalPlays) || 0) * 10 : -1;
+            if (score(cloud) > score(local)) {
+                safeSetLocalStorage("rashfordListenStats.v1", data["rashfordListenStats.v1"], { skipRemote: true });
+            } else if (local) {
+                persistStorageItems({ "rashfordListenStats.v1": JSON.stringify(local) });
+            }
+        } catch (_) { /* ignore */ }
+    }
+    // 歌手照片缓存是纯增量数据：云端与本地直接并集合并
+    if (typeof data["rashfordArtistPics.v1"] === "string" && data["rashfordArtistPics.v1"]) {
+        try {
+            const cloudPics = parseJSON(data["rashfordArtistPics.v1"], null);
+            const localPics = parseJSON(safeGetLocalStorage("rashfordArtistPics.v1"), null);
+            const merged = Object.assign({}, cloudPics && typeof cloudPics === "object" ? cloudPics : {}, localPics && typeof localPics === "object" ? localPics : {});
+            if (Object.keys(merged).length) {
+                const json = JSON.stringify(merged);
+                safeSetLocalStorage("rashfordArtistPics.v1", json, { skipRemote: true });
+                persistStorageItems({ "rashfordArtistPics.v1": json });
+            }
+        } catch (_) { /* ignore */ }
+    }
+    try { reloadSyncedStats(); } catch (_) { /* ignore */ }
 
     // 重新校准状态自洽
     validateStateConsistency(dom, {
@@ -2141,11 +2538,12 @@ export async function bootstrap() {    validateStateConsistency(dom, { debugLog,
     setupEventHandlers();
     initTheme(dom, state);
     initSettings(dom, state, { debugLog, manualSync: handleManualCloudSync });
-    initSleepTimer();
     initFullscreenLyrics(state, dom);
     initKeyboardShortcuts(state, dom);
     initPlaybackSpeed(state, dom);
     initRadio(state, dom, () => renderPlaylist(state, dom, getPlaylistCallbacks()));
+    initFunTools({ state, dom });
+    initPlaybackRecovery(state, dom, getAudioCallbacks);
     initPrefetch({ state, dom, prefetchCover, prefetchLyrics });
     initUserChip();
     initSpotlightEffect();

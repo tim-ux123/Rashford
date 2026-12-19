@@ -1,4 +1,4 @@
-/* ─── 全屏歌词模式 (Fullscreen Lyrics Stage) ─────────────────────── */
+/* ─── 全屏歌词模式 (唱片 + 大歌词 双栏舞台) ─────────────────────── */
 .fullscreen-lyrics {
     position: fixed;
     inset: 0;
@@ -21,14 +21,14 @@ body.fs-lyrics-lock {
     overflow: hidden;
 }
 
-/* 封面虚化背景 + 主题色渐变压底（随封面取色联动） */
+/* 封面虚化背景：JS 端已把封面降采样到 40px，这里只需小半径模糊，省 GPU */
 .fs-lyrics-bg {
     position: absolute;
     inset: -80px;
     background-size: cover;
     background-position: center;
-    filter: blur(70px) saturate(1.4) brightness(0.5);
-    transform: scale(1.15);
+    filter: blur(24px) saturate(1.6) brightness(0.55);
+    transform: scale(1.25);
     transition: background-image 0.6s ease;
 }
 
@@ -44,11 +44,11 @@ body.fs-lyrics-lock {
 /* 顶栏：歌名 + 关闭 */
 .fs-lyrics-header {
     position: relative;
-    z-index: 2;
+    z-index: 3;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 28px 40px 8px;
+    padding: 28px 6vw 8px;
 }
 
 .fs-lyrics-meta {
@@ -76,6 +76,7 @@ body.fs-lyrics-lock {
     display: flex;
     align-items: center;
     gap: 8px;
+    visibility: visible;
     padding: 10px 18px;
     border: 1px solid color-mix(in srgb, var(--palette-accent, #fff) 45%, transparent);
     border-radius: 999px;
@@ -85,7 +86,7 @@ body.fs-lyrics-lock {
     color: var(--palette-accent, rgba(255, 255, 255, 0.9));
     font-size: 0.88rem;
     cursor: pointer;
-    transition: all 0.25s ease;
+    transition: background 0.25s ease, border-color 0.25s ease, color 0.25s ease, transform 0.25s ease;
 }
 
 .fs-lyrics-exit:hover {
@@ -93,15 +94,232 @@ body.fs-lyrics-lock {
     transform: translateY(-1px);
 }
 
-/* 歌词滚动区 */
-.fs-lyrics-scroll {
+/* 双栏舞台：左唱片 + 右歌词 */
+.fs-stage {
     position: relative;
-    z-index: 2;
+    z-index: 1;
     flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(280px, 40%) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    align-items: center;
+    gap: clamp(24px, 4vw, 72px);
+    padding: 0 6vw;
+}
+
+/* 唱片：黑胶纹理 + 中央封面，播放时旋转；唱臂播放时落下 */
+.fs-disc-col {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+}
+
+.fs-disc-wrap {
+    position: relative;
+    width: clamp(230px, 24vw, 380px);
+}
+
+.fs-disc {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background:
+        repeating-radial-gradient(circle at center, rgba(255, 255, 255, 0.045) 0 1px, transparent 1px 5px),
+        radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.16), transparent 46%),
+        #17171d;
+    box-shadow:
+        0 26px 70px -18px rgba(0, 0, 0, 0.7),
+        0 0 0 6px rgba(255, 255, 255, 0.05),
+        inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    animation: fsDiscSpin 22s linear infinite;
+    animation-play-state: paused;
+}
+
+.fs-disc.spinning {
+    animation-play-state: running;
+}
+
+@keyframes fsDiscSpin {
+    to { transform: rotate(360deg); }
+}
+
+.fs-disc::after {
+    content: "";
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #0b0b0f;
+    box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.09);
+    z-index: 3;
+}
+
+.fs-disc-cover {
+    width: 66%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    overflow: hidden;
+    background: linear-gradient(145deg, #2c2c36, #1b1b22);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(255, 255, 255, 0.4);
+    font-size: 2.4rem;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.fs-disc-cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+/* 唱臂：暂停抬起、播放落到唱片上 */
+.fs-tonearm {
+    position: absolute;
+    top: -3%;
+    right: -10%;
+    width: 44%;
+    height: 9px;
+    border-radius: 999px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.82), rgba(190, 190, 200, 0.5));
+    transform-origin: right center;
+    transform: rotate(-26deg);
+    transition: transform 0.7s cubic-bezier(0.34, 1.3, 0.64, 1);
+    z-index: 5;
+    pointer-events: none;
+    box-shadow: 0 6px 14px rgba(0, 0, 0, 0.45);
+}
+
+.fs-tonearm::before {
+    content: "";
+    position: absolute;
+    right: -13px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #7a7a86, #1c1c22);
+    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.5);
+}
+
+.fs-tonearm::after {
+    content: "";
+    position: absolute;
+    left: -6px;
+    top: -5px;
+    width: 17px;
+    height: 19px;
+    border-radius: 4px;
+    background: linear-gradient(180deg, #e8e8ee, #9a9aa6);
+    transform: rotate(14deg);
+}
+
+.fs-tonearm.on {
+    transform: rotate(-11deg);
+}
+
+/* 底部迷你播放控制 */
+.fs-controls {
+    position: relative;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 6vw 16px;
+}
+
+.fs-ctl-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.85);
+    font-size: 1.05rem;
+    cursor: pointer;
+    transition: background 0.2s ease, transform 0.2s ease;
+}
+
+.fs-ctl-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.fs-ctl-play {
+    width: 46px;
+    height: 46px;
+    background: var(--palette-accent, #fff);
+    color: #101014;
+    font-size: 1.05rem;
+}
+
+.fs-ctl-play:hover {
+    transform: scale(1.06);
+    background: var(--palette-accent, #fff);
+}
+
+.fs-ctl-time {
+    font-size: 0.78rem;
+    color: rgba(255, 255, 255, 0.6);
+    font-variant-numeric: tabular-nums;
+    min-width: 40px;
+    text-align: center;
+}
+
+.fs-progress {
+    flex: 1;
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.16);
+    cursor: pointer;
+    position: relative;
+}
+
+.fs-progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: var(--palette-accent, #fff);
+    position: relative;
+    transition: width 0.25s linear;
+}
+
+.fs-progress-fill::after {
+    content: "";
+    position: absolute;
+    right: -5px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 0 8px rgba(0, 0, 0, 0.4);
+    opacity: 0;
+    transition: opacity 0.2s;
+}
+
+.fs-progress:hover .fs-progress-fill::after {
+    opacity: 1;
+}
+
+/* 歌词滚动区（右栏，放大版） */
+.fs-lyrics-scroll {
+    height: 100%;
     overflow-y: auto;
     scrollbar-width: none;
     -ms-overflow-style: none;
-    padding: 30vh 0;
+    padding: 26vh 0;
+    mask-image: linear-gradient(to bottom, transparent, #000 14%, #000 86%, transparent);
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 14%, #000 86%, transparent);
 }
 
 .fs-lyrics-scroll::-webkit-scrollbar {
@@ -109,20 +327,19 @@ body.fs-lyrics-lock {
 }
 
 .fs-lyrics-content {
-    max-width: 820px;
-    margin: 0 auto;
-    padding: 0 40px;
+    max-width: 760px;
+    margin: 0;
     display: flex;
     flex-direction: column;
-    gap: 26px;
+    gap: 30px;
 }
 
 .fs-line {
-    font-size: 1.55rem;
+    font-size: 1.7rem;
     font-weight: 700;
-    line-height: 1.5;
+    line-height: 1.45;
     color: rgba(255, 255, 255, 0.85);
-    text-align: center;
+    text-align: left;
     cursor: pointer;
     transition: opacity 0.5s ease, transform 0.5s var(--spring-smooth, ease), font-size 0.4s ease, color 0.4s ease;
     will-change: opacity, transform;
@@ -133,10 +350,20 @@ body.fs-lyrics-lock {
     text-shadow: 0 0 24px color-mix(in srgb, var(--palette-accent, #fff) 45%, transparent);
 }
 
+/* 全屏歌词翻译副行 */
+.fs-line .fs-line-trans {
+    display: block;
+    margin-top: 4px;
+    font-size: 0.62em;
+    font-weight: 500;
+    opacity: 0.6;
+    line-height: 1.35;
+}
+
 .fs-line.fs-current {
-    font-size: 2.15rem;
+    font-size: 2.4rem;
     color: var(--palette-accent, #fff);
-    transform: scale(1.02);
+    transform: translateX(6px);
     text-shadow: 0 0 34px color-mix(in srgb, var(--palette-accent, #fff) 55%, transparent), 0 4px 30px rgba(0, 0, 0, 0.4);
 }
 
@@ -144,6 +371,16 @@ body.fs-lyrics-lock {
     font-size: 1.2rem;
     opacity: 0.5;
     cursor: default;
+}
+
+/* 无歌词时占位居中 */
+.fs-lyrics-scroll:has(.fs-empty) {
+    padding: 0;
+    display: flex;
+}
+
+.fs-lyrics-scroll:has(.fs-empty) .fs-lyrics-content {
+    margin: auto;
 }
 
 /* 底部操作提示 */
@@ -157,23 +394,43 @@ body.fs-lyrics-lock {
     letter-spacing: 0.08em;
 }
 
-/* 移动端适配 */
+/* 窄屏 / 移动端：唱片在上、歌词在下 */
+@media (max-width: 1080px) {
+    .fs-stage {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr);
+        align-content: start;
+        gap: 18px;
+        overflow: hidden;
+    }
+
+    .fs-disc-wrap {
+        width: clamp(170px, 30vw, 250px);
+    }
+
+    .fs-lyrics-scroll {
+        padding: 12px 0 26vh;
+    }
+}
+
 @media (max-width: 768px) {
     .fs-lyrics-header {
-        padding: 20px 20px 4px;
+        padding: 20px 22px 4px;
+    }
+
+    .fs-stage {
+        padding: 0 22px;
     }
 
     .fs-lyrics-content {
-        padding: 0 22px;
-        gap: 20px;
+        gap: 22px;
     }
 
     .fs-line {
-        font-size: 1.25rem;
-        text-align: left;
+        font-size: 1.3rem;
     }
 
     .fs-line.fs-current {
-        font-size: 1.7rem;
+        font-size: 1.8rem;
     }
 }

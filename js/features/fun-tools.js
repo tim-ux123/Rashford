@@ -1,0 +1,1582 @@
+/**
+ * 侧边栏功能模块：
+ *   左上角：听歌统计（openListenStats）、历史记录（openListenHistory）
+ *   左下角：睡眠定时（toggleSleepTimer）、听歌盲盒（openBlindBox）、频谱可视化（toggleSpectrum）
+ *   其他：快捷键面板（openShortcutsHelp）、场景电台、每日推荐、心动电台（openHeartRadio）
+ */
+import { API } from "../constants.js";
+import { isRemoteSyncEnabled, persistStorageItems, safeSetLocalStorage } from "../core/storage.js";
+
+let styleInjected = false;
+function ensureStyle() {
+    if (styleInjected) return;
+    styleInjected = true;
+    const style = document.createElement("style");
+    style.id = "ftToolsStyle";
+    style.textContent = `
+        .ft-mask { position: fixed; inset: 0; z-index: 2200; background: rgba(0,0,0,.42); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 20px; animation: ftFadeIn .18s ease; }
+        @keyframes ftFadeIn { from { opacity: 0; } to { opacity: 1; } }
+        .ft-modal { width: min(420px, 94vw); max-height: 88vh; overflow: auto; border-radius: 22px; background: var(--container-bg, rgba(30,30,38,.92)); border: 1px solid var(--apple-glass-border, rgba(255,255,255,.14)); box-shadow: var(--container-shadow, 0 24px 60px rgba(0,0,0,.35)); padding: 16px 16px 18px; color: var(--text-color, #fff); }
+        .ft-modal--wide { width: min(540px, 94vw); }
+        .ft-modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; padding: 0 2px; }
+        .ft-modal-title { font-size: 1rem; font-weight: 700; letter-spacing: .01em; }
+        .ft-close { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--apple-glass-border, rgba(255,255,255,.16)); background: transparent; color: var(--text-secondary-color, #aaa); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+        .ft-close:hover { color: var(--text-color, #fff); background: var(--item-hover-bg, rgba(128,128,128,.18)); }
+        .ft-actions { display: flex; gap: 10px; margin-top: 14px; }
+        .ft-btn { flex: 1; height: 40px; border-radius: 12px; border: 1px solid var(--apple-glass-border, rgba(255,255,255,.16)); background: var(--component-bg, rgba(128,128,128,.14)); color: var(--text-color, #fff); font-family: inherit; font-size: .84rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; transition: transform .15s ease, background .18s ease, border-color .18s ease; }
+        .ft-btn:hover { border-color: var(--primary-color); color: var(--primary-color); }
+        .ft-btn:active { transform: scale(.97); }
+        .ft-btn:disabled { opacity: .5; cursor: not-allowed; }
+        .ft-btn--primary { background: var(--primary-color); border-color: var(--primary-color); color: #fff; }
+        .ft-btn--primary:hover { color: #fff; opacity: .92; }
+        .ft-status { margin-top: 12px; min-height: 18px; font-size: .78rem; color: var(--text-secondary-color, #999); text-align: center; }
+
+        /* 场景电台 */
+        .ft-scene-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+        .ft-scene-card { position: relative; overflow: hidden; height: 96px; padding: 0; border-radius: 14px; border: 1px solid var(--apple-glass-border, rgba(128,128,128,.2)); background: rgba(128,128,128,.14); color: #fff; cursor: pointer; font-family: inherit; text-align: left; transition: transform .16s ease, border-color .18s ease, box-shadow .18s ease; }
+        .ft-scene-card img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .35s ease; }
+        .ft-scene-card::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.64) 100%); pointer-events: none; }
+        .ft-scene-card:hover { border-color: var(--primary-color); box-shadow: 0 8px 22px rgba(0,0,0,.18); }
+        .ft-scene-card:hover img { transform: scale(1.05); }
+        .ft-scene-card:active { transform: scale(.98); }
+        .ft-scene-card:disabled { opacity: .55; cursor: wait; }
+        .ft-scene-card:disabled img { transform: none; }
+        .ft-scene-text { position: absolute; left: 12px; right: 10px; bottom: 10px; z-index: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+        .ft-scene-name { font-size: .9rem; font-weight: 700; line-height: 1.2; color: #fff; text-shadow: 0 1px 6px rgba(0,0,0,.35); }
+        .ft-scene-desc { font-size: .68rem; line-height: 1.3; color: rgba(255,255,255,.8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+        /* 听歌统计 */
+        .ft-stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+        .ft-stat-card { border-radius: 14px; padding: 12px 8px; background: var(--component-bg, rgba(128,128,128,.12)); border: 1px solid var(--apple-glass-border, rgba(255,255,255,.12)); text-align: center; min-width: 0; }
+        .ft-stat-value { font-size: 1rem; font-weight: 700; line-height: 1.3; word-break: break-all; }
+        .ft-stat-label { font-size: .68rem; color: var(--text-secondary-color, #999); margin-top: 4px; }
+        .ft-stat-section { margin-top: 16px; }
+        .ft-stat-heading { font-size: .76rem; font-weight: 700; color: var(--text-secondary-color, #999); margin-bottom: 8px; letter-spacing: .04em; display: flex; align-items: center; gap: 6px; }
+        .ft-stat-heading i { color: var(--primary-color); }
+        .ft-week { display: flex; gap: 6px; padding: 12px 12px 8px; border-radius: 14px; background: var(--component-bg, rgba(128,128,128,.1)); border: 1px solid var(--apple-glass-border, rgba(255,255,255,.1)); }
+        .ft-week-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; }
+        .ft-week-val { height: 13px; font-size: .6rem; color: var(--text-secondary-color, #999); white-space: nowrap; }
+        .ft-week-bar { width: min(26px, 100%); border-radius: 6px 6px 3px 3px; background: var(--primary-color, #8b6bff); opacity: .45; transition: height .3s ease; }
+        .ft-week-col.is-today .ft-week-bar { opacity: 1; }
+        .ft-week-label { font-size: .68rem; color: var(--text-secondary-color, #999); white-space: nowrap; }
+        .ft-week-col.is-today .ft-week-label { color: var(--primary-color); font-weight: 700; }
+        .ft-rank-list { display: flex; flex-direction: column; gap: 6px; }
+        .ft-rank-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 10px; background: var(--component-bg, rgba(128,128,128,.08)); font-size: .82rem; }
+        .ft-rank-row.is-clickable { cursor: pointer; border: 1px solid transparent; transition: background .16s ease, border-color .16s ease; }
+        .ft-rank-row.is-clickable:hover { background: var(--item-hover-bg, rgba(128,128,128,.16)); border-color: var(--primary-color); }
+        .ft-rank-no { width: 18px; height: 18px; border-radius: 6px; font-size: .66rem; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; background: var(--component-bg, rgba(128,128,128,.18)); color: var(--text-secondary-color, #999); flex-shrink: 0; }
+        .ft-rank-row:nth-child(1) .ft-rank-no { background: var(--primary-color); color: #fff; }
+        .ft-rank-row:nth-child(2) .ft-rank-no, .ft-rank-row:nth-child(3) .ft-rank-no { color: var(--primary-color); }
+        .ft-rank-main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .ft-rank-name { font-weight: 600; }
+        .ft-rank-sub { color: var(--text-secondary-color, #999); font-size: .72rem; margin-left: 6px; }
+        .ft-rank-cover, .ft-rank-avatar { position: relative; width: 34px; height: 34px; border-radius: 9px; overflow: hidden; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: rgba(128,128,128,.16); color: var(--text-secondary-color, #999); font-size: .78rem; }
+        .ft-rank-avatar { width: 30px; height: 30px; border-radius: 50%; font-size: .78rem; font-weight: 700; background: var(--component-bg, rgba(128,128,128,.18)); color: var(--primary-color); }
+        .ft-rank-cover img, .ft-rank-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+        .ft-rank-cover img.is-broken, .ft-rank-avatar img.is-broken { display: none; }
+        .ft-rank-count { flex-shrink: 0; font-size: .74rem; color: var(--primary-color); font-weight: 600; white-space: nowrap; }
+        .ft-rank-time { flex-shrink: 0; font-size: .7rem; color: var(--text-secondary-color, #999); white-space: nowrap; }
+        .ft-empty { text-align: center; padding: 22px 10px 8px; color: var(--text-secondary-color, #999); font-size: .84rem; line-height: 1.8; }
+        .ft-empty > i { font-size: 1.8rem; display: block; margin-bottom: 8px; opacity: .55; color: var(--primary-color); }
+        .ft-empty-sub { font-size: .74rem; opacity: .9; line-height: 1.6; margin-bottom: 12px; }
+        .ft-empty-btn { flex: none; padding: 0 18px; margin: 0 auto; }
+        .ft-stat-placeholder { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; font-size: .76rem; color: var(--text-secondary-color, #999); }
+        .ft-stat-placeholder span { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; border: 1px dashed var(--apple-glass-border, rgba(128,128,128,.3)); }
+        .ft-stat-placeholder i { color: var(--primary-color); width: 14px; text-align: center; }
+        @media (max-width: 460px) { .ft-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+        /* 每日推荐 */
+        .ft-daily-hero { display: flex; align-items: center; gap: 14px; padding: 4px 2px 12px; }
+        .ft-daily-date { width: 60px; height: 60px; border-radius: 16px; background: var(--primary-color); color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; flex-shrink: 0; }
+        .ft-daily-day { font-size: 1.5rem; font-weight: 800; line-height: 1; }
+        .ft-daily-month { font-size: .6rem; opacity: .92; margin-top: 3px; white-space: nowrap; }
+        .ft-daily-info { min-width: 0; }
+        .ft-daily-title { font-size: .96rem; font-weight: 700; }
+        .ft-daily-sub { font-size: .72rem; color: var(--text-secondary-color, #999); margin-top: 4px; line-height: 1.5; }
+        .ft-daily-list { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+        .ft-daily-row { display: flex; align-items: center; gap: 10px; padding: 7px 9px; border-radius: 12px; background: var(--component-bg, rgba(128,128,128,.1)); border: 1px solid transparent; cursor: pointer; text-align: left; font-family: inherit; color: var(--text-color, #fff); transition: background .16s ease, border-color .16s ease; }
+        .ft-daily-row:hover { border-color: var(--primary-color); background: var(--item-hover-bg, rgba(128,128,128,.18)); }
+        .ft-daily-no { width: 18px; text-align: center; font-size: .72rem; color: var(--text-secondary-color, #999); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+        .ft-daily-cover { position: relative; width: 38px; height: 38px; border-radius: 9px; overflow: hidden; flex-shrink: 0; background: linear-gradient(135deg, rgba(139,107,255,.35), rgba(76,201,240,.25)); display: flex; align-items: center; justify-content: center; color: #fff; font-size: .8rem; }
+        .ft-daily-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .ft-daily-cover img.is-broken { display: none; }
+        .ft-daily-meta { flex: 1; min-width: 0; overflow: hidden; }
+        .ft-daily-name { display: block; font-size: .84rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .ft-daily-artist { display: block; font-size: .7rem; color: var(--text-secondary-color, #999); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+        .ft-daily-dur { flex-shrink: 0; font-size: .7rem; color: var(--text-secondary-color, #999); font-variant-numeric: tabular-nums; }
+        .ft-daily-loading { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 34px 10px; color: var(--text-secondary-color, #999); font-size: .82rem; text-align: center; }
+        .ft-daily-loading i { font-size: 1.5rem; color: var(--primary-color); animation: ftSpin 1.1s linear infinite; }
+        @keyframes ftSpin { to { transform: rotate(360deg); } }
+
+        /* 听歌盲盒 */
+        .ft-blind-stage { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 8px 8px; text-align: center; }
+        .ft-blind-icon { width: 72px; height: 72px; border-radius: 22px; display: flex; align-items: center; justify-content: center; font-size: 1.9rem; color: #fff; background: linear-gradient(135deg, #8b6bff, #4cc9f0); box-shadow: 0 10px 28px rgba(76,201,240,.28); }
+        .ft-blind-title { font-size: 1.02rem; font-weight: 700; min-height: 24px; max-width: 100%; overflow-wrap: anywhere; line-height: 1.35; transition: color .15s ease; }
+        .ft-blind-title.is-rolling { color: var(--primary-color); opacity: .85; }
+        .ft-blind-sub { font-size: .76rem; color: var(--text-secondary-color, #999); min-height: 18px; max-width: 100%; overflow-wrap: anywhere; }
+
+        /* 频谱可视化 */
+        .ft-spectrum-canvas { position: fixed; left: 0; right: 0; bottom: 104px; width: 100%; height: 110px; z-index: 1100; pointer-events: none; opacity: .68; }
+    `;
+    document.head.appendChild(style);
+}
+
+function esc(value) {
+    return String(value == null ? "" : value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+function toCoverUrl(pic) {
+    const p = typeof pic === "string" ? pic : "";
+    if (!p) return "";
+    return p.startsWith("//") ? "https:" + p : p;
+}
+
+function closeAnyModal() {
+    document.querySelectorAll(".ft-mask").forEach((m) => {
+        if (typeof m.__ftClose === "function") m.__ftClose();
+        else m.remove();
+    });
+}
+
+function createModal(id, title, bodyHtml, onClose, modalClass = "") {
+    ensureStyle();
+    closeAnyModal();
+    const mask = document.createElement("div");
+    mask.className = "ft-mask";
+    mask.id = id;
+    mask.innerHTML = `
+        <div class="ft-modal ${modalClass}" role="dialog" aria-label="${title}">
+            <div class="ft-modal-head">
+                <span class="ft-modal-title">${title}</span>
+                <button type="button" class="ft-close" aria-label="关闭"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="ft-modal-body">${bodyHtml}</div>
+        </div>`;
+    document.body.appendChild(mask);
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    const close = () => {
+        document.removeEventListener("keydown", onKey, true);
+        mask.remove();
+        if (typeof onClose === "function") onClose();
+    };
+    mask.__ftClose = close;
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector(".ft-close").addEventListener("click", close);
+    document.addEventListener("keydown", onKey, true);
+    return { mask, close };
+}
+
+/* ─────────────────────────── 通用歌曲工具 ─────────────────────────── */
+
+function trackKeyOf(song) {
+    if (!song) return "";
+    return `${song.source || "netease"}_${song.id || song.name || ""}`;
+}
+
+function splitSongArtists(song) {
+    const raw = song && (song.artist ?? song.artists);
+    const arr = Array.isArray(raw) ? raw : String(raw || "").split(/\s*\/\s*|\s*,\s*|、|&|×|feat\.?\s*/i);
+    const names = arr
+        .map((a) => (typeof a === "string" ? a : (a && a.name) || ""))
+        .map((s) => s.trim())
+        .filter((s) => s && s !== "未知艺术家" && !/本地|未知/.test(s));
+    return Array.from(new Set(names)).slice(0, 3);
+}
+
+function shuffleList(list) {
+    const arr = list.slice();
+    for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+}
+
+function roundRectPath(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+}
+
+/* ─────────────────────────── 听歌统计 ─────────────────────────── */
+
+const STATS_STORAGE_KEY = "rashfordListenStats.v1";
+const STATS_MAX_DAYS = 60;
+const STATS_MAX_RECENT = 20;
+const STATS_MAX_SONGS = 150;
+
+function dateKeyOf(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function emptyStats() {
+    return { totalSec: 0, totalPlays: 0, days: {}, songs: {}, artists: {}, recent: [] };
+}
+
+let statsCache = null;
+function getStats() {
+    if (statsCache) return statsCache;
+    const base = emptyStats();
+    try {
+        const raw = JSON.parse(localStorage.getItem(STATS_STORAGE_KEY) || "null");
+        if (raw && typeof raw === "object") {
+            base.totalSec = Math.max(0, Number(raw.totalSec) || 0);
+            base.totalPlays = Math.max(0, Number(raw.totalPlays) || 0);
+            if (raw.days && typeof raw.days === "object") {
+                Object.keys(raw.days).forEach((k) => {
+                    const v = Math.max(0, Number(raw.days[k]) || 0);
+                    if (v > 0) base.days[k] = v;
+                });
+            }
+            if (raw.songs && typeof raw.songs === "object") {
+                Object.keys(raw.songs).forEach((k) => {
+                    const it = raw.songs[k];
+                    if (it && it.name) {
+                        base.songs[k] = {
+                            name: String(it.name),
+                            artist: String(it.artist || ""),
+                            pic: String(it.pic || ""),
+                            count: Math.max(1, Number(it.count) || 1),
+                            last: Number(it.last) || 0,
+                        };
+                    }
+                });
+            }
+            if (raw.artists && typeof raw.artists === "object") {
+                Object.keys(raw.artists).forEach((k) => {
+                    const it = raw.artists[k];
+                    if (it && typeof it === "object") {
+                        const count = Math.max(0, Number(it.count) || 0);
+                        if (count > 0) base.artists[k] = { count, pic: typeof it.pic === "string" ? it.pic : "" };
+                    } else {
+                        const count = Math.max(0, Number(it) || 0);
+                        if (count > 0) base.artists[k] = { count, pic: "" };
+                    }
+                });
+            }
+            if (Array.isArray(raw.recent)) {
+                base.recent = raw.recent
+                    .filter((r) => r && r.name)
+                    .slice(0, STATS_MAX_RECENT)
+                    .map((r) => ({ key: String(r.key || ""), name: String(r.name), artist: String(r.artist || ""), pic: typeof r.pic === "string" ? r.pic : "", time: Number(r.time) || 0 }));
+            }
+        }
+    } catch (_) { /* ignore */ }
+    statsCache = base;
+    return statsCache;
+}
+
+function pruneStats(stats) {
+    const dayKeys = Object.keys(stats.days).sort();
+    while (dayKeys.length > STATS_MAX_DAYS) delete stats.days[dayKeys.shift()];
+    const songKeys = Object.keys(stats.songs);
+    if (songKeys.length > STATS_MAX_SONGS) {
+        songKeys.sort((a, b) => (stats.songs[b].last || 0) - (stats.songs[a].last || 0));
+        songKeys.slice(100).forEach((k) => delete stats.songs[k]);
+    }
+}
+
+function saveStats() {
+    if (!statsCache) return;
+    pruneStats(statsCache);
+    // 本地即时落盘；云端最多 5 分钟推一次，避免高频播放计时打爆接口
+    try { safeSetLocalStorage(STATS_STORAGE_KEY, JSON.stringify(statsCache), { skipRemote: true }); } catch (_) { /* ignore */ }
+    const now = Date.now();
+    if (now - lastStatsCloudPush > 300000 && isRemoteSyncEnabled()) {
+        lastStatsCloudPush = now;
+        persistStorageItems({ [STATS_STORAGE_KEY]: JSON.stringify(statsCache) });
+    }
+}
+let lastStatsCloudPush = 0;
+
+/* 云端漫游回填后重载缓存（app.js applyPersistentSnapshotFromRemote 调用） */
+export function reloadSyncedStats() {
+    statsCache = null;
+    artistPicCache = null;
+}
+
+let statsTracker = null;
+
+function recordListenStart(stats, song) {
+    const key = trackKeyOf(song);
+    if (!key) return;
+    const artistText = Array.isArray(song.artist) ? song.artist.join(" / ") : (song.artist || "未知歌手");
+    const pic = typeof song.pic === "string" ? song.pic : "";
+    const now = Date.now();
+    stats.totalPlays += 1;
+    const prev = stats.songs[key];
+    stats.songs[key] = {
+        name: String(song.name || "未知歌曲"),
+        artist: artistText,
+        pic,
+        count: (prev && prev.count ? prev.count : 0) + 1,
+        last: now,
+    };
+    splitSongArtists(song).forEach((name) => {
+        const prevArtist = stats.artists[name];
+        const isObj = prevArtist && typeof prevArtist === "object";
+        const prevCount = isObj ? (Number(prevArtist.count) || 0) : (Number(prevArtist) || 0);
+        stats.artists[name] = { count: prevCount + 1 };
+    });
+    stats.recent = [{ key, name: stats.songs[key].name, artist: artistText, pic, time: now }, ...stats.recent.filter((r) => r.key !== key)].slice(0, STATS_MAX_RECENT);
+}
+
+function listenStatsTick() {
+    if (!statsTracker) return;
+    const { state, dom } = statsTracker;
+    const audio = dom.audioPlayer || document.getElementById("audioPlayer");
+    if (!audio || audio.paused || audio.ended || audio.readyState < 2) return;
+    const song = state && state.currentSong;
+    if (!song || !song.name) return;
+    const stats = getStats();
+    const key = trackKeyOf(song);
+    if (statsTracker.activeKey !== key) {
+        statsTracker.activeKey = key;
+        recordListenStart(stats, song);
+    }
+    stats.totalSec += 1;
+    const dk = dateKeyOf(new Date());
+    stats.days[dk] = (stats.days[dk] || 0) + 1;
+    statsTracker.dirty += 1;
+    if (statsTracker.dirty >= 5) {
+        statsTracker.dirty = 0;
+        saveStats();
+    }
+}
+
+function flushStats() {
+    if (statsTracker && statsTracker.dirty > 0) {
+        statsTracker.dirty = 0;
+        saveStats();
+    }
+    // 页面隐藏/关闭前把最新统计推上云（其余场景 60 秒内不重复推）
+    if (statsCache && isRemoteSyncEnabled() && (document.hidden || Date.now() - lastStatsCloudPush > 60000)) {
+        lastStatsCloudPush = Date.now();
+        persistStorageItems({ [STATS_STORAGE_KEY]: JSON.stringify(statsCache) });
+    }
+}
+
+function formatListenDuration(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    if (s >= 3600) return `${Math.floor(s / 3600)}小时${Math.floor((s % 3600) / 60)}分`;
+    if (s >= 60) return `${Math.floor(s / 60)}分钟`;
+    if (s > 0) return `${s}秒`;
+    return "0分钟";
+}
+
+function formatRecentTime(ts) {
+    if (!ts) return "";
+    const d = new Date(ts);
+    const now = new Date();
+    const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
+    const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return `昨天 ${hm}`;
+    return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+/* 歌手照片缓存：经 relay types=artist（网易云歌手搜索）获取，localStorage 持久化 */
+const ARTIST_PIC_KEY = "rashfordArtistPics.v1";
+let artistPicCache = null;
+function getArtistPicCache() {
+    if (!artistPicCache) {
+        try {
+            const raw = JSON.parse(localStorage.getItem(ARTIST_PIC_KEY) || "{}");
+            artistPicCache = raw && typeof raw === "object" ? raw : {};
+        } catch (_) { artistPicCache = {}; }
+    }
+    return artistPicCache;
+}
+
+async function resolveArtistPic(name) {
+    const cache = getArtistPicCache();
+    if (cache[name]) return cache[name];
+    try {
+        const sig = Math.random().toString(36).slice(2);
+        const res = await API.fetchJson(`/proxy?types=artist&source=netease&name=${encodeURIComponent(name)}&s=${sig}`);
+        const norm = (v) => String(v || "").toLowerCase().replace(/[\s\p{P}·]/gu, "");
+        const list = Array.isArray(res) ? res : [];
+        const hit = list.find((a) => a && a.pic && norm(a.name) === norm(name)) || list.find((a) => a && a.pic);
+        const url = hit && hit.pic ? String(hit.pic) : "";
+        if (url) {
+            cache[name] = url;
+            try { safeSetLocalStorage(ARTIST_PIC_KEY, JSON.stringify(cache), { skipRemote: true }); } catch (_) { /* ignore */ }
+            persistStorageItems({ [ARTIST_PIC_KEY]: JSON.stringify(cache) });
+        }
+        return url;
+    } catch (_) {
+        return "";
+    }
+}
+
+export function openListenStats({ state, dom, onPlayFavorites }) {
+    ensureStyle();
+    flushStats();
+    const stats = getStats();
+    const now = new Date();
+    const todaySec = stats.days[dateKeyOf(now)] || 0;
+    const favCount = Array.isArray(state && state.favoriteSongs) ? state.favoriteSongs.length : 0;
+
+    const cards = [
+        { label: "累计听歌", value: formatListenDuration(stats.totalSec) },
+        { label: "今日听歌", value: formatListenDuration(todaySec) },
+        { label: "播放次数", value: `${stats.totalPlays}次` },
+        { label: "收藏歌曲", value: `${favCount}首` },
+    ];
+    const cardsHtml = `<div class="ft-stat-grid">${cards.map((c) => `
+        <div class="ft-stat-card">
+            <div class="ft-stat-value">${esc(c.value)}</div>
+            <div class="ft-stat-label">${c.label}</div>
+        </div>`).join("")}</div>`;
+
+    // 近 7 天趋势
+    const weekLabels = ["日", "一", "二", "三", "四", "五", "六"];
+    const week = [];
+    for (let i = 6; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+        const sec = stats.days[dateKeyOf(d)] || 0;
+        week.push({ label: i === 0 ? "今天" : "周" + weekLabels[d.getDay()], sec, isToday: i === 0 });
+    }
+    const maxWeekSec = Math.max(1, ...week.map((w) => w.sec));
+    const weekHtml = `<div class="ft-stat-section">
+        <div class="ft-stat-heading"><i class="fas fa-chart-column"></i>近 7 天聆听时长</div>
+        <div class="ft-week">${week.map((w) => {
+            const barH = w.sec > 0 ? Math.max(8, Math.round((w.sec / maxWeekSec) * 58)) : 3;
+            const valText = w.sec >= 60 ? `${Math.round(w.sec / 60)}分` : (w.sec > 0 ? `${w.sec}秒` : "");
+            return `<div class="ft-week-col${w.isToday ? " is-today" : ""}" title="${w.sec > 0 ? formatListenDuration(w.sec) : "暂无记录"}">
+                <span class="ft-week-val">${valText}</span>
+                <span class="ft-week-bar" style="height:${barH}px"></span>
+                <span class="ft-week-label">${w.label}</span>
+            </div>`;
+        }).join("")}</div>
+    </div>`;
+
+    const artistPics = getArtistPicCache();
+    const topArtists = Object.entries(stats.artists)
+        .map(([name, info]) => {
+            const isObj = info && typeof info === "object";
+            const count = isObj ? (Number(info.count) || 0) : (Number(info) || 0);
+            return { name, count, pic: artistPics[name] || "" };
+        })
+        .filter((it) => it.count > 0)
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 5);
+    const topSongs = Object.values(stats.songs)
+        .sort((a, b) => (b.count - a.count) || ((b.last || 0) - (a.last || 0)))
+        .slice(0, 5);
+    const recent = (stats.recent || []).slice(0, 5);
+    const hasData = stats.totalPlays > 0 || topSongs.length > 0;
+
+    const artistsHtml = topArtists.length ? `<div class="ft-stat-section">
+        <div class="ft-stat-heading"><i class="fas fa-microphone-lines"></i>最常听歌手</div>
+        <div class="ft-rank-list">${topArtists.map((it, i) => {
+            const avatar = toCoverUrl(it.pic);
+            const initial = Array.from(String(it.name || "").trim())[0] || "♪";
+            return `
+            <div class="ft-rank-row">
+                <span class="ft-rank-no">${i + 1}</span>
+                <span class="ft-rank-avatar" data-artist="${esc(it.name)}"><span>${esc(initial)}</span>${avatar ? `<img src="${esc(avatar)}" alt="" loading="lazy">` : ""}</span>
+                <span class="ft-rank-main"><span class="ft-rank-name">${esc(it.name)}</span></span>
+                <span class="ft-rank-count">${it.count} 次</span>
+            </div>`;
+        }).join("")}</div>
+    </div>` : "";
+
+    const songsHtml = topSongs.length ? `<div class="ft-stat-section">
+        <div class="ft-stat-heading"><i class="fas fa-music"></i>最常听歌曲</div>
+        <div class="ft-rank-list">${topSongs.map((it, i) => {
+            const cover = toCoverUrl(it.pic);
+            return `
+            <div class="ft-rank-row">
+                <span class="ft-rank-no">${i + 1}</span>
+                <span class="ft-rank-cover"><i class="fas fa-music"></i>${cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : ""}</span>
+                <span class="ft-rank-main"><span class="ft-rank-name">${esc(it.name)}</span><span class="ft-rank-sub">${esc(it.artist || "未知歌手")}</span></span>
+                <span class="ft-rank-count">${it.count} 次</span>
+            </div>`;
+        }).join("")}</div>
+    </div>` : "";
+
+    const recentHtml = recent.length ? `<div class="ft-stat-section">
+        <div class="ft-stat-heading"><i class="fas fa-clock-rotate-left"></i>最近播放</div>
+        <div class="ft-rank-list">${recent.map((it) => {
+            const cover = toCoverUrl(it.pic || (stats.songs[it.key] && stats.songs[it.key].pic) || "");
+            return `
+            <div class="ft-rank-row">
+                <span class="ft-rank-cover"><i class="fas fa-music"></i>${cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : ""}</span>
+                <span class="ft-rank-main"><span class="ft-rank-name">${esc(it.name)}</span><span class="ft-rank-sub">${esc(it.artist || "未知歌手")}</span></span>
+                <span class="ft-rank-time">${esc(formatRecentTime(it.time))}</span>
+            </div>`;
+        }).join("")}</div>
+    </div>` : "";
+
+    const playFavBtn = favCount > 0 && typeof onPlayFavorites === "function"
+        ? `<button type="button" class="ft-btn ft-btn--primary ft-empty-btn" id="ftStatsPlayFav"><i class="fas fa-play"></i> 播放我的收藏</button>`
+        : "";
+    const emptyHtml = `<div class="ft-empty">
+            <i class="fas fa-headphones-simple"></i>
+            <div>还没有听歌记录</div>
+            <div class="ft-empty-sub">播放歌曲后会自动记录：哪位歌手、哪首歌各听了多少次<br>以及最近 7 天和最近播放</div>
+            ${playFavBtn}
+            <div class="ft-stat-placeholder">
+                <span><i class="fas fa-microphone-lines"></i>最常听歌手：暂无记录</span>
+                <span><i class="fas fa-music"></i>最常听歌曲：暂无记录</span>
+            </div>
+        </div>`;
+
+    const posterBtn = hasData ? `<div class="ft-actions"><button type="button" class="ft-btn" id="ftStatsPoster"><i class="fas fa-image-portrait"></i> 生成听歌报告海报</button></div>` : "";
+    const body = `${cardsHtml}${hasData ? weekHtml + artistsHtml + songsHtml + recentHtml + posterBtn : emptyHtml}`;
+    const { mask, close } = createModal("ftStatsModal", "📊 听歌统计", body, null, "ft-modal--wide");
+    // 图片加载失败时露出底层占位（歌曲用音符图标、歌手用首字）
+    mask.querySelectorAll(".ft-rank-cover img, .ft-rank-avatar img").forEach((img) => {
+        img.addEventListener("error", () => img.classList.add("is-broken"));
+    });
+    // 歌手照片异步补齐：缓存没有的经网易云歌手搜索（types=artist）回填
+    topArtists.forEach((it) => {
+        if (it.pic) return;
+        resolveArtistPic(it.name).then((url) => {
+            if (!url || !mask.isConnected) return;
+            const sel = typeof CSS !== "undefined" && CSS.escape ? `.ft-rank-avatar[data-artist="${CSS.escape(it.name)}"]` : null;
+            const els = sel ? mask.querySelectorAll(sel) : Array.from(mask.querySelectorAll(".ft-rank-avatar")).filter((el) => el.getAttribute("data-artist") === it.name);
+            els.forEach((el) => {
+                if (el.querySelector("img")) return;
+                const img = document.createElement("img");
+                img.alt = "";
+                img.loading = "lazy";
+                img.addEventListener("error", () => img.classList.add("is-broken"), { once: true });
+                const base = toCoverUrl(url);
+                img.src = base.includes("?param=") ? base : `${base}?param=120y120`;
+                el.appendChild(img);
+            });
+        });
+    });
+    const playFavBtnEl = mask.querySelector("#ftStatsPlayFav");
+    if (playFavBtnEl) {
+        playFavBtnEl.addEventListener("click", async () => {
+            close();
+            try { await onPlayFavorites(); } catch (_) { /* 外层负责提示 */ }
+        });
+    }
+    const posterBtnEl = mask.querySelector("#ftStatsPoster");
+    if (posterBtnEl) posterBtnEl.addEventListener("click", () => openWeeklyPoster({ stats, topArtists, topSongs, week }));
+}
+
+/* ─────────────────────────── 历史记录 ─────────────────────────── */
+
+function historyDayLabel(ts) {
+    if (!ts) return "";
+    const d = new Date(ts);
+    const now = new Date();
+    if (d.toDateString() === now.toDateString()) return "今天";
+    const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return "昨天";
+    return `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+function historyClock(ts) {
+    const d = new Date(ts);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/* 历史条目还原成可播放歌曲对象：优先取播放列表/收藏里的完整信息 */
+function historySongOf(state, item) {
+    const pools = [state.playlistSongs, state.favoriteSongs];
+    for (const list of pools) {
+        const hit = (Array.isArray(list) ? list : []).find((s) => s && trackKeyOf(s) === item.key);
+        if (hit) return hit;
+    }
+    const m = /^(netease|kuwo|joox|bilibili)_(.+)$/.exec(String(item.key || ""));
+    const song = { name: item.name, artist: item.artist || "未知歌手", pic: item.pic || "" };
+    if (m) {
+        song.source = m[1];
+        song.id = m[2];
+        song.url_id = m[2];
+        song.lyric_id = m[2];
+    }
+    return song;
+}
+
+export function openListenHistory({ state, dom, onPlay }) {
+    ensureStyle();
+    flushStats();
+    const stats = getStats();
+    const recent = (stats.recent || []).filter((r) => r && r.name);
+
+    const groups = [];
+    const groupIndex = new Map();
+    recent.forEach((item) => {
+        const label = historyDayLabel(item.time);
+        if (!groupIndex.has(label)) {
+            groupIndex.set(label, groups.length);
+            groups.push({ label, items: [] });
+        }
+        groups[groupIndex.get(label)].items.push(item);
+    });
+
+    const listHtml = groups.map((g) => `
+        <div class="ft-stat-section">
+            <div class="ft-stat-heading"><i class="fas fa-clock-rotate-left"></i>${esc(g.label)}</div>
+            <div class="ft-rank-list">${g.items.map((item, i) => {
+                const cover = toCoverUrl(item.pic);
+                return `
+                <div class="ft-rank-row is-clickable" data-hk="${esc(item.key)}" data-gi="${groups.indexOf(g)}" data-ii="${i}" title="播放《${esc(item.name)}》">
+                    <span class="ft-rank-cover"><i class="fas fa-music"></i>${cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : ""}</span>
+                    <span class="ft-rank-main"><span class="ft-rank-name">${esc(item.name)}</span><span class="ft-rank-sub">${esc(item.artist || "未知歌手")}</span></span>
+                    <span class="ft-rank-time">${historyClock(item.time)}</span>
+                </div>`;
+            }).join("")}</div>
+        </div>`).join("");
+
+    const emptyHtml = `<div class="ft-empty"><i class="fas fa-clock-rotate-left"></i>还没有听歌记录<br>播放歌曲后会自动按时间记录在这里，点击即可回听</div>`;
+
+    const body = recent.length
+        ? `<div class="ft-status" style="margin:0 0 2px">共 ${recent.length} 条最近播放记录</div>${listHtml}
+           <div class="ft-actions"><button type="button" class="ft-btn" id="ftHistoryClear"><i class="fas fa-broom"></i> 清空历史</button></div>`
+        : emptyHtml;
+
+    const { mask, close } = createModal("ftHistoryModal", "🕘 历史记录", body, null, "ft-modal--wide");
+    mask.querySelectorAll(".ft-rank-cover img").forEach((img) => {
+        img.addEventListener("error", () => img.classList.add("is-broken"));
+    });
+    mask.querySelectorAll(".ft-rank-row.is-clickable").forEach((row) => {
+        row.addEventListener("click", () => {
+            const gi = Number(row.dataset.gi);
+            const ii = Number(row.dataset.ii);
+            const item = groups[gi] && groups[gi].items[ii];
+            if (!item) return;
+            close();
+            if (typeof onPlay === "function") {
+                try { onPlay(historySongOf(state, item), item); } catch (_) { /* 外层负责提示 */ }
+            }
+        });
+    });
+    const clearBtn = mask.querySelector("#ftHistoryClear");
+    if (clearBtn) {
+        clearBtn.addEventListener("click", () => {
+            stats.recent = [];
+            saveStats();
+            close();
+            if (typeof dom !== "undefined" && dom) {
+                const st = window.SolaraState || state;
+                openListenHistory({ state: st, dom, onPlay });
+            }
+        });
+    }
+}
+
+/* ─────────────────────────── 场景电台 ─────────────────────────── */
+
+const SCENES = [
+    { id: "night", img: "assets/scenes/night.jpg", name: "深夜", desc: "治愈 · 晚安", keyword: "治愈 晚安" },
+    { id: "commute", img: "assets/scenes/commute.jpg", name: "通勤", desc: "轻快 · 流行", keyword: "轻快 流行" },
+    { id: "focus", img: "assets/scenes/focus.jpg", name: "专注", desc: "纯音乐 · 钢琴", keyword: "纯音乐 钢琴" },
+    { id: "rain", img: "assets/scenes/rain.jpg", name: "雨天", desc: "情歌 · 窗边", keyword: "雨天 情歌" },
+    { id: "sport", img: "assets/scenes/sport.jpg", name: "运动", desc: "节拍 · 鼓点", keyword: "运动 节奏" },
+    { id: "retro", img: "assets/scenes/retro.jpg", name: "怀旧", desc: "经典老歌", keyword: "经典老歌" },
+];
+
+export function openSceneRadio({ state, dom, onSongs }) {
+    ensureStyle();
+    const cards = SCENES.map((s) => `
+        <button type="button" class="ft-scene-card" data-scene="${s.id}">
+            <img src="${s.img}" alt="${s.name}" loading="lazy">
+            <span class="ft-scene-text">
+                <span class="ft-scene-name">${s.name}</span>
+                <span class="ft-scene-desc">${s.desc}</span>
+            </span>
+        </button>`).join("");
+    const { mask, close } = createModal("ftSceneModal", "场景电台", `
+        <div class="ft-scene-grid">${cards}</div>
+        <div class="ft-status" id="ftSceneStatus">选择一个场景，自动匹配歌单</div>
+    `);
+    const statusEl = mask.querySelector("#ftSceneStatus");
+    mask.querySelectorAll(".ft-scene-card").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+            const scene = SCENES.find((s) => s.id === btn.getAttribute("data-scene"));
+            if (!scene) return;
+            mask.querySelectorAll(".ft-scene-card").forEach((b) => (b.disabled = true));
+            statusEl.textContent = `正在匹配「${scene.name}」歌单…`;
+            try {
+                const songs = await API.search(scene.keyword, "netease", 10, 1);
+                const valid = (songs || []).filter((s) => s && s.name);
+                if (!valid.length) throw new Error("没有搜到合适的歌曲");
+                close();
+                if (typeof onSongs === "function") await onSongs(scene, valid);
+            } catch (err) {
+                statusEl.textContent = "生成失败：" + (err && err.message ? err.message : "请稍后再试");
+                mask.querySelectorAll(".ft-scene-card").forEach((b) => (b.disabled = false));
+            }
+        });
+    });
+}
+
+/* ─────────────────────────── 每日推荐 ─────────────────────────── */
+
+const DAILY_REC_KEY = "rashfordDailyRec.v2";
+const DAILY_TARGET = 12;
+
+function todayKeyOf() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function normalizeRecSong(song) {
+    if (!song || !song.name) return null;
+    return {
+        id: String(song.id ?? ""),
+        name: song.name,
+        artist: Array.isArray(song.artist) ? song.artist.join(" / ") : (song.artist || "未知艺术家"),
+        album: song.album || "",
+        source: song.source || "netease",
+        lyric_id: song.lyric_id || song.id,
+        pic: typeof song.pic === "string" ? song.pic : "",
+        pic_id: song.pic_id || "",
+        url_id: song.url_id || song.id,
+        duration: Number(song.duration) || 0,
+    };
+}
+
+function readDailyCache() {
+    try {
+        const raw = JSON.parse(localStorage.getItem(DAILY_REC_KEY) || "null");
+        if (raw && raw.date === todayKeyOf() && Array.isArray(raw.songs) && raw.songs.length) return raw.songs;
+    } catch (_) { /* ignore */ }
+    return null;
+}
+
+function writeDailyCache(songs) {
+    try { localStorage.setItem(DAILY_REC_KEY, JSON.stringify({ date: todayKeyOf(), songs })); } catch (_) { /* ignore */ }
+}
+
+async function buildDailyRecommendations(state) {
+    const owned = new Set();
+    [...(state.playlistSongs || []), ...(state.favoriteSongs || [])].forEach((s) => {
+        const k = trackKeyOf(s);
+        if (k) owned.add(k);
+    });
+    // 根据播放列表 + 收藏统计常听歌手
+    const counts = new Map();
+    [...(state.playlistSongs || []), ...(state.favoriteSongs || [])].forEach((s) => {
+        splitSongArtists(s).forEach((n) => counts.set(n, (counts.get(n) || 0) + 1));
+    });
+    const tasteArtists = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name]) => name);
+    const tasteSet = new Set(tasteArtists);
+
+    const [tasteResults, hotRes, newRes] = await Promise.all([
+        Promise.all(tasteArtists.slice(0, 2).map(async (name) => {
+            try { const r = await API.search(name, "netease", 12, 1); return Array.isArray(r) ? r : []; } catch (_) { return []; }
+        })),
+        API.getRadarPlaylist("3778678", { limit: 40 }).catch(() => []),
+        API.getRadarPlaylist("3779629", { limit: 30 }).catch(() => []),
+    ]);
+
+    const seen = new Set(owned);
+    const pickUnique = (list, limit) => {
+        const out = [];
+        for (const raw of shuffleList(list || [])) {
+            const s = normalizeRecSong(raw);
+            if (!s) continue;
+            const k = trackKeyOf(s);
+            if (!k || seen.has(k)) continue;
+            seen.add(k);
+            out.push(s);
+            if (out.length >= limit) break;
+        }
+        return out;
+    };
+
+    const tastePool = tasteResults.flat().filter((s) => s && s.name && splitSongArtists(s).some((n) => tasteSet.has(n)));
+    const picked = pickUnique(tastePool, 6);
+
+    const hotArr = Array.isArray(hotRes) ? hotRes : [];
+    const newArr = Array.isArray(newRes) ? newRes : [];
+    const mixed = [];
+    for (let i = 0; i < Math.max(hotArr.length, newArr.length); i++) {
+        if (hotArr[i]) mixed.push(hotArr[i]);
+        if (newArr[i]) mixed.push(newArr[i]);
+    }
+    if (picked.length < DAILY_TARGET) picked.push(...pickUnique(mixed, DAILY_TARGET - picked.length));
+    if (picked.length < DAILY_TARGET) picked.push(...pickUnique(hotArr, DAILY_TARGET - picked.length));
+    return shuffleList(picked).slice(0, DAILY_TARGET);
+}
+
+export function openDailyRec({ state, dom, onSongs }) {
+    ensureStyle();
+    const now = new Date();
+    const weekLabels = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    let songs = readDailyCache();
+    let loading = !songs;
+    let errorMsg = "";
+
+    const { mask, close } = createModal("ftDailyModal", "🎵 每日推荐", `<div id="ftDailyRoot"></div>`, null, "ft-modal--wide");
+    const root = mask.querySelector("#ftDailyRoot");
+
+    const formatDur = (ms) => {
+        const sec = Math.round((Number(ms) || 0) / 1000);
+        if (!sec) return "";
+        return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+    };
+    const coverUrlOf = (song) => {
+        const p = typeof song.pic === "string" ? song.pic : "";
+        if (!p) return "";
+        return p.startsWith("//") ? "https:" + p : p;
+    };
+
+    const render = () => {
+        const hero = `
+            <div class="ft-daily-hero">
+                <div class="ft-daily-date"><span class="ft-daily-day">${now.getDate()}</span><span class="ft-daily-month">${now.getMonth() + 1}月 · ${weekLabels[now.getDay()]}</span></div>
+                <div class="ft-daily-info">
+                    <div class="ft-daily-title">${loading ? "正在为你准备今日推荐…" : (errorMsg ? "今日推荐暂时走丢了" : `今日推荐 · ${songs.length} 首`)}</div>
+                    <div class="ft-daily-sub">${loading ? "正在根据你的收藏和常听歌手挑选歌曲" : "根据你的收藏与常听歌手生成，每天更新一次，点击任意歌曲即可播放"}</div>
+                </div>
+            </div>`;
+        if (loading) {
+            root.innerHTML = hero + `<div class="ft-daily-loading"><i class="fas fa-spinner"></i><span>正在挑选今天的好歌…</span></div>`;
+            return;
+        }
+        if (errorMsg || !songs || !songs.length) {
+            root.innerHTML = hero + `<div class="ft-empty"><i class="fas fa-cloud-rain"></i>${esc(errorMsg || "暂时没有找到合适的推荐")}<div class="ft-actions"><button type="button" class="ft-btn ft-btn--primary" id="ftDailyRetry"><i class="fas fa-rotate"></i> 重试</button></div></div>`;
+            return;
+        }
+        const rows = songs.map((s, i) => {
+            const cover = coverUrlOf(s);
+            return `
+            <button type="button" class="ft-daily-row" data-idx="${i}">
+                <span class="ft-daily-no">${i + 1}</span>
+                <span class="ft-daily-cover"><i class="fas fa-music"></i>${cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : ""}</span>
+                <span class="ft-daily-meta">
+                    <span class="ft-daily-name">${esc(s.name)}</span>
+                    <span class="ft-daily-artist">${esc(s.artist || "未知歌手")}</span>
+                </span>
+                <span class="ft-daily-dur">${formatDur(s.duration)}</span>
+            </button>`;
+        }).join("");
+        root.innerHTML = hero + `<div class="ft-daily-list">${rows}</div>
+            <div class="ft-actions">
+                <button type="button" class="ft-btn ft-btn--primary" id="ftDailyPlayAll"><i class="fas fa-play"></i> 播放全部</button>
+            </div>`;
+        root.querySelectorAll(".ft-daily-cover img").forEach((img) => {
+            img.addEventListener("error", () => img.classList.add("is-broken"));
+        });
+    };
+
+    const load = async () => {
+        loading = true;
+        errorMsg = "";
+        render();
+        try {
+            const built = await buildDailyRecommendations(state);
+            if (!built.length) throw new Error("没有找到合适的歌曲");
+            songs = built;
+            writeDailyCache(songs);
+            loading = false;
+            render();
+        } catch (err) {
+            loading = false;
+            errorMsg = (err && err.message) ? err.message : "请稍后再试";
+            render();
+        }
+    };
+
+    const playFrom = async (startIdx) => {
+        if (!songs || !songs.length) return;
+        const list = songs.slice();
+        const from = Math.max(0, Math.min(list.length - 1, Number(startIdx) || 0));
+        close();
+        if (typeof onSongs === "function") {
+            try { await onSongs(list, from); } catch (_) { /* 外层负责提示 */ }
+        }
+    };
+
+    root.addEventListener("click", (e) => {
+        const row = e.target.closest(".ft-daily-row");
+        if (row) { playFrom(Number(row.getAttribute("data-idx")) || 0); return; }
+        if (e.target.closest("#ftDailyPlayAll")) { playFrom(0); return; }
+        if (e.target.closest("#ftDailyRetry")) { load(); }
+    });
+
+    render();
+    if (loading) load();
+}
+
+/* ─────────────────────────── 频谱可视化 ─────────────────────────── */
+
+const spectrum = {
+    on: false,
+    ctx: null,
+    source: null,
+    analyser: null,
+    canvas: null,
+    raf: null,
+    data: null,
+};
+
+function stopSpectrum(button) {
+    spectrum.on = false;
+    if (spectrum.raf) { cancelAnimationFrame(spectrum.raf); spectrum.raf = null; }
+    if (spectrum.canvas) { spectrum.canvas.remove(); spectrum.canvas = null; }
+    if (button) button.classList.remove("active");
+}
+
+export function toggleSpectrum({ dom, button }) {
+    ensureStyle();
+    if (spectrum.on) { stopSpectrum(button); return; }
+    const audio = dom && (dom.audioPlayer || document.getElementById("audioPlayer"));
+    if (!audio) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!spectrum.ctx) {
+        try {
+            spectrum.ctx = new AC();
+            spectrum.source = spectrum.ctx.createMediaElementSource(audio);
+            spectrum.analyser = spectrum.ctx.createAnalyser();
+            spectrum.analyser.fftSize = 128;
+            spectrum.analyser.smoothingTimeConstant = 0.82;
+            spectrum.source.connect(spectrum.analyser);
+            spectrum.analyser.connect(spectrum.ctx.destination);
+        } catch (err) {
+            console.warn("频谱初始化失败:", err);
+            return;
+        }
+    }
+    spectrum.ctx.resume().catch(() => {});
+    const canvas = document.createElement("canvas");
+    canvas.id = "rfSpectrumCanvas";
+    canvas.className = "ft-spectrum-canvas";
+    document.body.appendChild(canvas);
+    spectrum.canvas = canvas;
+    spectrum.data = new Uint8Array(spectrum.analyser.frequencyBinCount);
+    spectrum.on = true;
+    if (button) button.classList.add("active");
+
+    const resize = () => {
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        canvas.width = Math.floor(window.innerWidth * dpr);
+        canvas.height = Math.floor(110 * dpr);
+    };
+    resize();
+
+    const draw = () => {
+        if (!spectrum.on || !spectrum.canvas) return;
+        spectrum.raf = requestAnimationFrame(draw);
+        if (spectrum.canvas.width !== Math.floor(window.innerWidth * Math.min(2, window.devicePixelRatio || 1))) resize();
+        const c2d = spectrum.canvas.getContext("2d");
+        const W = spectrum.canvas.width, H = spectrum.canvas.height;
+        c2d.clearRect(0, 0, W, H);
+        spectrum.analyser.getByteFrequencyData(spectrum.data);
+        const accent = (getComputedStyle(document.body).getPropertyValue("--primary-color") || "#8b6bff").trim() || "#8b6bff";
+        const bars = 56;
+        const half = Math.floor(bars / 2);
+        const gap = W / bars * 0.28;
+        const bw = (W / bars) - gap;
+        for (let i = 0; i < bars; i++) {
+            const mirror = i < half ? i : (bars - 1 - i);
+            const bin = Math.min(spectrum.data.length - 1, Math.floor(mirror * (spectrum.data.length / half) * 0.85));
+            const val = Math.pow(spectrum.data[bin] / 255, 1.25);
+            const bh = Math.max(H * 0.02, val * H * 0.92);
+            const x = i * (W / bars) + gap / 2;
+            const grad = c2d.createLinearGradient(0, H - bh, 0, H);
+            grad.addColorStop(0, accent);
+            grad.addColorStop(1, "rgba(139,107,255,0.05)");
+            c2d.fillStyle = grad;
+            c2d.globalAlpha = 0.85;
+            roundRectPath(c2d, x, H - bh, bw, bh, Math.min(bw / 2, 6));
+            c2d.fill();
+        }
+        c2d.globalAlpha = 1;
+    };
+    draw();
+}
+
+/* ─────────────────────────── 听歌盲盒 ─────────────────────────── */
+
+export function openBlindBox({ state, dom, onPick, notify }) {
+    ensureStyle();
+    const pool = [];
+    const seen = new Set();
+    const addPool = (list, tag) => {
+        (Array.isArray(list) ? list : []).forEach((s) => {
+            if (!s || !s.name) return;
+            const k = trackKeyOf(s);
+            if (!k || seen.has(k)) return;
+            seen.add(k);
+            pool.push({ song: s, tag });
+        });
+    };
+    addPool(state.favoriteSongs, "收藏");
+    addPool(state.playlistSongs, "播放列表");
+    if (!pool.length) {
+        if (typeof notify === "function") notify("播放列表和收藏都是空的，先搜几首歌吧", "info", dom);
+        return;
+    }
+
+    let rollTimer = null;
+    const { mask } = createModal("ftBlindModal", "🎲 听歌盲盒", `
+        <div class="ft-blind-stage">
+            <div class="ft-blind-icon"><i class="fas fa-dice"></i></div>
+            <div class="ft-blind-title" id="ftBlindTitle">点一下，随机遇见一首歌</div>
+            <div class="ft-blind-sub" id="ftBlindSub">从 ${pool.length} 首歌里抽一首</div>
+        </div>
+        <div class="ft-actions">
+            <button type="button" class="ft-btn ft-btn--primary" id="ftBlindRoll"><i class="fas fa-dice"></i> 摇一首</button>
+        </div>
+    `, () => {
+        if (rollTimer) { clearInterval(rollTimer); rollTimer = null; }
+    });
+    const titleEl = mask.querySelector("#ftBlindTitle");
+    const subEl = mask.querySelector("#ftBlindSub");
+    const rollBtn = mask.querySelector("#ftBlindRoll");
+    let rolling = false;
+
+    const pickRandom = () => {
+        let candidates = pool;
+        if (pool.length > 1) {
+            const curKey = trackKeyOf(state.currentSong);
+            const filtered = pool.filter((p) => trackKeyOf(p.song) !== curKey);
+            if (filtered.length) candidates = filtered;
+        }
+        return candidates[Math.floor(Math.random() * candidates.length)];
+    };
+    const artistOf = (song) => (Array.isArray(song.artist) ? song.artist.join(" / ") : (song.artist || "未知歌手"));
+
+    rollBtn.addEventListener("click", async () => {
+        if (rolling) return;
+        rolling = true;
+        rollBtn.disabled = true;
+        titleEl.classList.add("is-rolling");
+        const finalPick = pickRandom();
+        rollTimer = setInterval(() => {
+            const p = pool[Math.floor(Math.random() * pool.length)];
+            titleEl.textContent = p.song.name || "？";
+            subEl.textContent = `${artistOf(p.song)} · 来自${p.tag}`;
+        }, 70);
+        await new Promise((r) => setTimeout(r, 900));
+        if (rollTimer) { clearInterval(rollTimer); rollTimer = null; }
+        titleEl.classList.remove("is-rolling");
+        titleEl.textContent = finalPick.song.name;
+        subEl.textContent = `${artistOf(finalPick.song)} · 来自${finalPick.tag}`;
+        rolling = false;
+        rollBtn.disabled = false;
+        rollBtn.innerHTML = '<i class="fas fa-dice"></i> 再摇一首';
+        if (typeof onPick === "function") {
+            try { await onPick(finalPick.song, finalPick.tag); } catch (_) { /* 播放失败由外层提示 */ }
+        }
+    });
+}
+
+/* ─────────────────────────── 初始化 ─────────────────────────── */
+
+export function initFunTools({ state, dom }) {
+    // 听歌统计：每秒累计一次播放时长，识别切歌即记一次播放
+    if (!statsTracker) {
+        statsTracker = { state, dom, activeKey: null, dirty: 0 };
+        setInterval(listenStatsTick, 1000);
+        const audio = dom.audioPlayer || document.getElementById("audioPlayer");
+        if (audio) {
+            audio.addEventListener("ended", () => {
+                if (statsTracker) statsTracker.activeKey = null;
+            });
+            audio.addEventListener("loadstart", () => {
+                if (statsTracker) statsTracker.activeKey = null;
+            });
+        }
+        window.addEventListener("pagehide", flushStats);
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) flushStats();
+        });
+    }
+}
+
+/* ─────────────────────────── 快捷键面板 ─────────────────────────── */
+
+const SHORTCUT_ROWS = [
+    ["空格", "播放 / 暂停"],
+    ["← / →", "上一首 / 下一首"],
+    ["↑ / ↓", "音量 ±5%"],
+    ["L", "全屏歌词（再按或 Esc 退出）"],
+    ["F", "浏览器页面全屏"],
+    ["?", "打开本帮助"],
+    ["Esc", "关闭弹窗 / 抽屉 / 搜索页"],
+    ["Ctrl + ,", "打开设置"],
+    ["双击 Logo", "打开设置"],
+    ["长按 + 拖动", "搜索结果的歌曲批量拖选"],
+];
+
+export function openShortcutsHelp() {
+    ensureStyle();
+    ensureStyle2();
+    const esc = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const rows = SHORTCUT_ROWS.map(([k, v]) => `<div class="ft-kbd-row"><kbd>${esc(k)}</kbd><span>${esc(v)}</span></div>`).join("");
+    createModal("ftShortcutsModal", "⌨️ 快捷键", `<div class="ft-kbd-grid">${rows}</div>`);
+}
+
+/* ─────────────────────────── 睡眠定时 ─────────────────────────── */
+
+const sleepState = { endAt: 0, timerId: null, afterSong: false, audio: null, button: null, notify: null };
+
+function sleepRemainText() {
+    if (!sleepState.endAt) return "";
+    const sec = Math.max(0, Math.round((sleepState.endAt - Date.now()) / 1000));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    return (h ? `${h}:` : "") + String(m).padStart(h ? 2 : 1, "0") + ":" + String(s).padStart(2, "0");
+}
+
+function sleepActiveButtons() {
+    const set = new Set();
+    if (sleepState.button) set.add(sleepState.button);
+    ["sbSleepBtn", "sleepTimerBtn"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) set.add(el);
+    });
+    return [...set];
+}
+
+function updateSleepButton() {
+    const active = !!sleepState.endAt || sleepState.afterSong;
+    const parts = [];
+    if (sleepState.endAt) parts.push(sleepRemainText());
+    if (sleepState.afterSong) parts.push("播完当前");
+    const tip = active ? `睡眠定时（${parts.join(" · ")}），点击修改` : "睡眠定时";
+    sleepActiveButtons().forEach((btn) => {
+        btn.classList.toggle("active", active);
+        btn.classList.toggle("is-active", active);
+        btn.title = tip;
+    });
+    const badge = document.getElementById("sleepTimerBadge");
+    if (badge) badge.textContent = sleepState.endAt ? sleepRemainText() : "";
+}
+
+function stopSleep() {
+    if (sleepState.timerId) clearInterval(sleepState.timerId);
+    sleepState.timerId = null;
+    if (sleepState.afterSong && sleepState.audio) {
+        sleepState.audio.removeEventListener("timeupdate", sleepAfterSongTick);
+    }
+    sleepState.afterSong = false;
+    sleepState.endAt = 0;
+    updateSleepButton();
+}
+
+function sleepAfterSongTick() {
+    const a = sleepState.audio;
+    if (!a) return;
+    if (Number.isFinite(a.duration) && a.duration > 0 && a.duration - a.currentTime <= 0.35) {
+        a.pause();
+        a.currentTime = 0;
+        if (sleepState.notify) sleepState.notify("🌙 已按约定播完当前歌曲并暂停", "success");
+        sleepState.afterSong = false;
+        a.removeEventListener("timeupdate", sleepAfterSongTick);
+        updateSleepButton();
+    }
+}
+
+/* 到时先淡出 2.5 秒再暂停，避免突然静音 */
+function fadeOutPause(a, done) {
+    if (a.paused) { done(); return; }
+    const original = a.volume || 0.8;
+    const steps = 10;
+    let i = 0;
+    const t = setInterval(() => {
+        i++;
+        a.volume = Math.max(0, original * (1 - i / steps));
+        if (i >= steps) {
+            clearInterval(t);
+            a.pause();
+            a.volume = original;
+            done();
+        }
+    }, 250);
+}
+
+function startSleep(minutes) {
+    const a = sleepState.audio;
+    if (!a) return;
+    if (sleepState.timerId) clearInterval(sleepState.timerId);
+    sleepState.endAt = Date.now() + Math.max(1, Math.round(minutes)) * 60000;
+    sleepState.timerId = setInterval(() => {
+        if (Date.now() >= sleepState.endAt) {
+            clearInterval(sleepState.timerId);
+            sleepState.timerId = null;
+            fadeOutPause(a, () => {
+                if (sleepState.notify) sleepState.notify("🌙 睡眠定时时间到，已暂停播放", "success");
+                stopSleep();
+            });
+            return;
+        }
+        updateSleepButton();
+        const st = document.getElementById("ftSleepStatus");
+        if (st) st.textContent = sleepStatusText();
+    }, 1000);
+    updateSleepButton();
+}
+
+function sleepStatusText() {
+    const parts = [];
+    if (sleepState.endAt) parts.push(`⏳ 将在 ${sleepRemainText()} 后暂停`);
+    if (sleepState.afterSong) parts.push("🎵 播完当前歌曲后暂停");
+    return parts.length ? parts.join("　") : "未开启定时";
+}
+
+export function toggleSleepTimer({ state, dom, showNotification, button }) {
+    ensureStyle();
+    ensureStyle2();
+    const audio = dom.audioPlayer;
+    if (!audio) return;
+    sleepState.audio = audio;
+    sleepState.button = button || sleepState.button;
+    sleepState.notify = showNotification;
+
+    // 面板已开则聚焦即可
+    if (document.getElementById("ftSleepModal")) return;
+
+    const presets = [15, 30, 45, 60, 90].map((m) => `<button type="button" class="ft-btn ft-sleep-preset" data-min="${m}">${m} 分钟</button>`).join("");
+    const body = `
+        <div class="ft-sleep-presets">${presets}</div>
+        <div class="ft-sleep-custom">
+            自定义 <input type="number" id="ftSleepCustom" min="1" max="600" step="1" placeholder="60"> 分钟后暂停
+            <button type="button" class="ft-btn ft-btn--primary" id="ftSleepGo">开始</button>
+        </div>
+        <label class="ft-sleep-song"><input type="checkbox" id="ftSleepAfterSong" ${sleepState.afterSong ? "checked" : ""}> 播完当前歌曲后暂停</label>
+        <div class="ft-sleep-status" id="ftSleepStatus">${sleepStatusText()}</div>
+        <div class="ft-actions"><button type="button" class="ft-btn" id="ftSleepStop"><i class="fas fa-circle-stop"></i> 停止定时</button></div>`;
+
+    const { close } = createModal("ftSleepModal", "🌙 睡眠定时", body, null);
+    void close;
+    bindSleepModal();
+    function bindSleepModal() {
+        const mask = document.getElementById("ftSleepModal");
+        if (!mask) return;
+        mask.querySelectorAll(".ft-sleep-preset").forEach((b) => {
+            b.addEventListener("click", () => {
+                startSleep(Number(b.dataset.min));
+                const st = mask.querySelector("#ftSleepStatus");
+                if (st) st.textContent = sleepStatusText();
+            });
+        });
+        mask.querySelector("#ftSleepGo")?.addEventListener("click", () => {
+            const v = Number(mask.querySelector("#ftSleepCustom").value);
+            if (!Number.isFinite(v) || v <= 0) return;
+            startSleep(v);
+            const st = mask.querySelector("#ftSleepStatus");
+            if (st) st.textContent = sleepStatusText();
+        });
+        mask.querySelector("#ftSleepAfterSong")?.addEventListener("change", (e) => {
+            if (e.target.checked) {
+                sleepState.afterSong = true;
+                audio.addEventListener("timeupdate", sleepAfterSongTick);
+            } else {
+                sleepState.afterSong = false;
+                audio.removeEventListener("timeupdate", sleepAfterSongTick);
+            }
+            updateSleepButton();
+            const st = mask.querySelector("#ftSleepStatus");
+            if (st) st.textContent = sleepStatusText();
+        });
+        mask.querySelector("#ftSleepStop")?.addEventListener("click", () => {
+            stopSleep();
+            const st = mask.querySelector("#ftSleepStatus");
+            if (st) st.textContent = sleepStatusText();
+        });
+    }
+}
+
+/* 追加样式（快捷键面板 + 睡眠定时） */
+let style2Injected = false;
+function ensureStyle2() {
+    if (style2Injected) return;
+    style2Injected = true;
+    const style = document.createElement("style");
+    style.id = "ftToolsStyle2";
+    style.textContent = `
+        .ft-kbd-grid { display: flex; flex-direction: column; gap: 9px; min-width: 300px; }
+        .ft-kbd-row { display: flex; align-items: center; gap: 14px; font-size: .84rem; }
+        .ft-kbd-row kbd { flex: 0 0 108px; text-align: center; padding: 5px 8px; border-radius: 7px; font-family: inherit; font-size: .78rem; font-weight: 700; color: var(--text-color, #eee); background: var(--component-bg, rgba(128,128,128,.16)); border: 1px solid var(--apple-glass-border, rgba(255,255,255,.14)); box-shadow: 0 2px 0 rgba(0,0,0,.25); }
+        .ft-kbd-row span { color: var(--text-secondary-color, #aaa); }
+        .ft-sleep-presets { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-bottom: 14px; }
+        .ft-sleep-custom { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: .84rem; color: var(--text-secondary-color, #aaa); margin-bottom: 12px; }
+        .ft-sleep-custom input { width: 74px; padding: 7px 9px; border-radius: 9px; border: 1px solid var(--apple-glass-border, rgba(255,255,255,.16)); background: var(--component-bg, rgba(128,128,128,.12)); color: var(--text-color, #fff); font-size: .85rem; }
+        .ft-sleep-song { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: .84rem; color: var(--text-secondary-color, #aaa); margin-bottom: 12px; cursor: pointer; }
+        .ft-sleep-status { text-align: center; font-size: .84rem; font-weight: 700; color: var(--primary-color); min-height: 20px; }
+
+        /* 心动电台 */
+        .ft-heart-seeds { display: flex; flex-direction: column; gap: 9px; margin-bottom: 12px; }
+        .ft-heart-seed { display: flex; align-items: center; gap: 11px; font-size: .84rem; font-weight: 600; min-width: 0; }
+        .ft-heart-seed img, .ft-heart-seed > i { width: 36px; height: 36px; border-radius: 10px; object-fit: cover; flex-shrink: 0; background: rgba(128,128,128,.16); color: var(--primary-color); display: inline-flex; align-items: center; justify-content: center; font-size: .8rem; }
+        .ft-heart-seed em { display: block; font-style: normal; font-weight: 400; font-size: .7rem; color: var(--text-secondary-color, #999); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .ft-heart-seed > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+        /* 听歌报告海报 */
+        .ft-poster-wrap { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+        .ft-poster-wrap canvas { width: min(300px, 72vw); height: auto; border-radius: 18px; box-shadow: 0 18px 50px rgba(0,0,0,.45); background: #101018; }
+        .ft-poster-wrap .ft-actions { width: 100%; }
+    `;
+    document.head.appendChild(style);
+}
+
+/* ─────────────────────────── 心动电台 ─────────────────────────── */
+
+export function openHeartRadio({ state, dom, notify, onSongs }) {
+    ensureStyle();
+    ensureStyle2();
+    const favs = Array.isArray(state && state.favoriteSongs) ? state.favoriteSongs.filter((s) => s && s.name) : [];
+    const pl = Array.isArray(state && state.playlistSongs) ? state.playlistSongs.filter((s) => s && s.name) : [];
+    const seeds = shuffleList(favs.length ? favs : pl).slice(0, 4);
+    if (!seeds.length) {
+        if (typeof notify === "function") notify("心动电台需要一些口味线索：先收藏或播放几首歌吧", "info");
+        return;
+    }
+    const seedHtml = seeds.map((s) => {
+        const cover = toCoverUrl(s.pic);
+        const artist = Array.isArray(s.artist) ? s.artist.join(" / ") : (s.artist || "");
+        return `<div class="ft-heart-seed">${cover ? `<img src="${esc(cover)}" alt="">` : '<i class="fas fa-music"></i>'}<span>${esc(s.name)}<em>${esc(artist)}</em></span></div>`;
+    }).join("");
+    const { mask, close } = createModal("ftHeartModal", "💗 心动电台", `
+        <div class="ft-heart-seeds">${seedHtml}</div>
+        <div class="ft-status" id="ftHeartStatus" style="margin-top:0">根据你的${favs.length ? "收藏" : "播放"}口味，去网易云寻找相似好歌</div>
+        <div class="ft-actions"><button type="button" class="ft-btn ft-btn--primary" id="ftHeartGo"><i class="fas fa-wand-magic-sparkles"></i> 生成并播放</button></div>
+    `);
+    const goBtn = mask.querySelector("#ftHeartGo");
+    const statusEl = mask.querySelector("#ftHeartStatus");
+    goBtn.addEventListener("click", async () => {
+        goBtn.disabled = true;
+        statusEl.textContent = "正在搜索相似歌曲…";
+        try {
+            const takenKeys = new Set();
+            const takenNames = new Set();
+            const normName = (s) => `${String(s.name || "").trim().toLowerCase()}|${String(Array.isArray(s.artist) ? s.artist.join("/") : (s.artist || "")).toLowerCase()}`;
+            [...favs, ...pl].forEach((s) => { takenKeys.add(trackKeyOf(s)); takenNames.add(normName(s)); });
+            const pools = await Promise.all(seeds.map(async (seed) => {
+                const kw = splitSongArtists(seed)[0] || String(seed.name || "").trim();
+                if (!kw) return [];
+                try {
+                    const list = await API.search(kw, "netease", 10, 1);
+                    return (Array.isArray(list) ? list : []).map(normalizeRecSong).filter(Boolean);
+                } catch (_) { return []; }
+            }));
+            const picked = [];
+            const seen = new Set();
+            for (let round = 0; picked.length < 12; round++) {
+                let added = false;
+                for (const pool of pools) {
+                    const hit = pool.slice(round * 2).find((s) => {
+                        const nk = normName(s);
+                        return !seen.has(nk) && !takenKeys.has(trackKeyOf(s)) && !takenNames.has(nk);
+                    });
+                    if (hit) {
+                        seen.add(normName(hit));
+                        picked.push(hit);
+                        added = true;
+                        if (picked.length >= 12) break;
+                    }
+                }
+                if (!added) break;
+            }
+            if (picked.length < 3) throw new Error("相似歌曲太少，稍后再试");
+            close();
+            if (typeof onSongs === "function") await onSongs(picked, seeds);
+        } catch (err) {
+            statusEl.textContent = "生成失败：" + (err && err.message ? err.message : "请稍后再试");
+            goBtn.disabled = false;
+        }
+    });
+}
+
+/* ─────────────────────────── 听歌报告海报 ─────────────────────────── */
+
+function accentColor() {
+    try {
+        const v = getComputedStyle(document.documentElement).getPropertyValue("--primary-color").trim();
+        if (/^#[0-9a-f]{3,8}$/i.test(v)) return v;
+    } catch (_) { /* ignore */ }
+    return "#8b6bff";
+}
+
+function hexA(hex, alpha) {
+    let h = String(hex).replace("#", "");
+    if (h.length === 3) h = h.split("").map((c) => c + c).join("");
+    const n = parseInt(h.slice(0, 6), 16);
+    if (!Number.isFinite(n)) return `rgba(139,107,255,${alpha})`;
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+}
+
+function clipText(ctx, text, max) {
+    const t = String(text || "");
+    if (ctx.measureText(t).width <= max) return t;
+    let out = t;
+    while (out.length > 1 && ctx.measureText(out + "…").width > max) out = out.slice(0, -1);
+    return out + "…";
+}
+
+function loadPosterImage(url) {
+    return new Promise((resolve) => {
+        const im = new Image();
+        im.crossOrigin = "anonymous";
+        const timer = setTimeout(() => resolve(null), 5000);
+        im.onload = () => { clearTimeout(timer); resolve(im); };
+        im.onerror = () => { clearTimeout(timer); resolve(null); };
+        im.src = url.includes("?param=") ? url : `${url}?param=300y300`;
+    });
+}
+
+export function openWeeklyPoster({ stats, topArtists, topSongs, week }) {
+    ensureStyle();
+    ensureStyle2();
+    const { mask } = createModal("ftPosterModal", "🖼 听歌报告海报", `
+        <div class="ft-poster-wrap">
+            <canvas id="ftPosterCanvas" width="1200" height="1760"></canvas>
+            <div class="ft-actions"><button type="button" class="ft-btn ft-btn--primary" id="ftPosterSave" disabled><i class="fas fa-download"></i> 保存海报</button></div>
+        </div>
+    `);
+    const canvas = mask.querySelector("#ftPosterCanvas");
+    const saveBtn = mask.querySelector("#ftPosterSave");
+    drawReportPoster(canvas, { stats, topArtists, topSongs, week }).then(() => { saveBtn.disabled = false; });
+    saveBtn.addEventListener("click", () => {
+        try {
+            const a = document.createElement("a");
+            a.download = `Rashford听歌报告_${dateKeyOf(new Date())}.png`;
+            a.href = canvas.toDataURL("image/png");
+            a.click();
+        } catch (_) { /* ignore */ }
+    });
+}
+
+async function drawReportPoster(canvas, { stats, topArtists, topSongs, week }) {
+    const ctx = canvas.getContext("2d");
+    const W = 600;
+    const H = 880;
+    ctx.setTransform(2, 0, 0, 2, 0, 0);
+    const accent = accentColor();
+    const FONT = '"PingFang SC","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif';
+    const now = new Date();
+    const from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+    const md = (d) => `${d.getMonth() + 1}.${String(d.getDate()).padStart(2, "0")}`;
+    const weekSec = week.reduce((s, w) => s + (w.sec || 0), 0);
+
+    // 封面图先行加载（CORS 失败则跳过，避免画布被污染导不出图）
+    const coverSrc = topSongs[0] ? toCoverUrl(topSongs[0].pic) : "";
+    const coverImg = coverSrc ? await loadPosterImage(coverSrc) : null;
+
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, "#1c1c28");
+    bg.addColorStop(1, "#0e0e14");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+    const glow = ctx.createRadialGradient(W * 0.88, -30, 10, W * 0.88, -30, 460);
+    glow.addColorStop(0, hexA(accent, 0.45));
+    glow.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, W, H);
+
+    // 头部
+    ctx.fillStyle = "rgba(255,255,255,.55)";
+    ctx.font = `600 13px ${FONT}`;
+    ctx.fillText("R A S H F O R D · 听歌报告", 44, 66);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `800 32px ${FONT}`;
+    ctx.fillText(clipText(ctx, "这一周，你在歌里度过", coverImg ? W - 44 - 140 - 44 : W - 88), 44, 112);
+    ctx.fillStyle = "rgba(255,255,255,.5)";
+    ctx.font = `400 14px ${FONT}`;
+    ctx.fillText(`${md(from)} — ${md(now)}`, 44, 140);
+    if (coverImg) {
+        ctx.save();
+        roundRectPath(ctx, W - 44 - 120, 40, 120, 120, 18);
+        ctx.clip();
+        ctx.drawImage(coverImg, W - 44 - 120, 40, 120, 120);
+        ctx.restore();
+    }
+
+    // 大数字
+    ctx.fillStyle = accent;
+    ctx.font = `800 46px ${FONT}`;
+    ctx.fillText(formatListenDuration(weekSec), 44, 244);
+    ctx.fillStyle = "rgba(255,255,255,.6)";
+    ctx.font = `400 15px ${FONT}`;
+    ctx.fillText("本周聆听时长", 44, 272);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `600 16px ${FONT}`;
+    ctx.fillText(`累计 ${formatListenDuration(stats.totalSec)} · 播放 ${stats.totalPlays} 次`, 44, 306);
+
+    // 近 7 天柱状图
+    ctx.fillStyle = "rgba(255,255,255,.55)";
+    ctx.font = `700 14px ${FONT}`;
+    ctx.fillText("近 7 天聆听趋势", 44, 372);
+    const chartTop = 392;
+    const chartH = 110;
+    const maxSec = Math.max(1, ...week.map((w) => w.sec || 0));
+    const gap = 12;
+    const bw = (W - 88 - gap * 6) / 7;
+    week.forEach((w, i) => {
+        const x = 44 + i * (bw + gap);
+        const h = w.sec > 0 ? Math.max(6, Math.round((w.sec / maxSec) * chartH)) : 4;
+        ctx.fillStyle = w.isToday ? accent : "rgba(255,255,255,.15)";
+        roundRectPath(ctx, x, chartTop + chartH - h, bw, h, 6);
+        ctx.fill();
+        ctx.fillStyle = w.isToday ? accent : "rgba(255,255,255,.45)";
+        ctx.font = `${w.isToday ? 700 : 400} 12px ${FONT}`;
+        const label = String(w.label || "");
+        ctx.fillText(label, x + bw / 2 - ctx.measureText(label).width / 2, chartTop + chartH + 22);
+    });
+
+    // 榜单
+    const weekFrom = from.getTime();
+    const weeklySongs = topSongs.filter((s) => (s.last || 0) >= weekFrom);
+    const songList = (weeklySongs.length ? weeklySongs : topSongs).slice(0, 3);
+    let y = chartTop + chartH + 78;
+    ctx.fillStyle = "rgba(255,255,255,.55)";
+    ctx.font = `700 14px ${FONT}`;
+    ctx.fillText(weeklySongs.length ? "本周循环最多的歌" : "最近循环最多的歌", 44, y);
+    songList.forEach((s, i) => {
+        y += 46;
+        ctx.fillStyle = accent;
+        ctx.font = `800 18px ${FONT}`;
+        ctx.fillText(String(i + 1), 44, y);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = `600 17px ${FONT}`;
+        ctx.fillText(clipText(ctx, s.name, W - 88 - 32 - 90), 76, y);
+        ctx.fillStyle = "rgba(255,255,255,.45)";
+        ctx.font = `400 12px ${FONT}`;
+        ctx.textAlign = "right";
+        ctx.fillText(`${s.count} 次`, W - 44, y);
+        ctx.textAlign = "left";
+        ctx.fillStyle = "rgba(255,255,255,.5)";
+        ctx.font = `400 12px ${FONT}`;
+        ctx.fillText(clipText(ctx, s.artist || "未知歌手", 220), 76, y + 18);
+    });
+
+    y += 62;
+    ctx.fillStyle = "rgba(255,255,255,.55)";
+    ctx.font = `700 14px ${FONT}`;
+    ctx.fillText("最常听的歌手", 44, y);
+    topArtists.slice(0, 3).forEach((a, i) => {
+        y += 44;
+        ctx.fillStyle = accent;
+        ctx.font = `800 18px ${FONT}`;
+        ctx.fillText(String(i + 1), 44, y);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = `600 17px ${FONT}`;
+        ctx.fillText(clipText(ctx, a.name, W - 88 - 32 - 90), 76, y);
+        ctx.fillStyle = "rgba(255,255,255,.45)";
+        ctx.font = `400 12px ${FONT}`;
+        ctx.textAlign = "right";
+        ctx.fillText(`${a.count} 次`, W - 44, y);
+        ctx.textAlign = "left";
+    });
+
+    // 底部
+    ctx.fillStyle = "rgba(255,255,255,.32)";
+    ctx.font = `400 12px ${FONT}`;
+    const foot = `Rashford · 生成于 ${now.getFullYear()}.${md(now)}`;
+    ctx.fillText(foot, W / 2 - ctx.measureText(foot).width / 2, H - 40);
+}

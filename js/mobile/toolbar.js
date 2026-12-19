@@ -24,7 +24,7 @@ export function bindMobileToolbar() {
     if (mobileExploreBtn) {
         mobileExploreBtn.addEventListener("click", () => {
             triggerLightHaptic();
-            const desktopRadar = $("loadOnlineBtn");
+            const desktopRadar = $("loadOnlineBtn") || $("sbQuickRadar");
             if (desktopRadar) {
                 desktopRadar.click();
             }

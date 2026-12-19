@@ -17,6 +17,7 @@
 const express     = require('express');
 const cookieParser = require('cookie-parser');
 const path        = require('path');
+const fs          = require('fs');
 const crypto      = require('node:crypto');
 const { Readable } = require('node:stream');
 
@@ -53,6 +54,17 @@ app.use('/api', createAccountsRouter(PASSWORD));
 // GET /login → 提供 login.html
 app.get('/login', (req, res) => {
   res.sendFile(path.join(ROOT_DIR, 'login.html'));
+});
+
+// GET /api/public-url → 当前公网隧道地址（守护脚本写入 data/public-url.txt，登录页展示与复制）
+app.get('/api/public-url', (req, res) => {
+  try {
+    const raw = fs.readFileSync(path.join(ROOT_DIR, 'data', 'public-url.txt'), 'utf8').trim();
+    const match = raw.match(/https?:\/\/[^\s"']+/);
+    res.json({ url: match ? match[0] : '' });
+  } catch (_) {
+    res.json({ url: '' });
+  }
 });
 
 // GET /guest → 游客模式入口（需开启 ALLOW_GUEST=1）：分配独立游客空间后进入播放器
@@ -123,6 +135,10 @@ app.get('/warm', async (req, res) => {
 app.use(express.static(ROOT_DIR, {
   index: false,          // 不自动提供 index.html（由认证中间件控制）
   dotfiles: 'ignore',    // 拒绝访问 .env, .git 等隐藏文件
+  // 前端更新频繁：禁止浏览器/Cloudflare 缓存静态 JS/CSS，保证刷新即生效
+  setHeaders: (res) => {
+    res.setHeader('Cache-Control', 'no-store');
+  },
 }));
 
 // ─── 主页（index.html，需要已通过认证中间件）──────────────────────────────────

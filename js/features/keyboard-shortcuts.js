@@ -1,8 +1,10 @@
 /**
  * Rashford 全局快捷键
- * 空格 播放/暂停 · ←/→ 上一曲/下一曲 · ↑/↓ 音量 ±5% · F 页面全屏
+ * 空格 播放/暂停 · ←/→ 上一曲/下一曲 · ↑/↓ 音量 ±5% · F 页面全屏 · ? 快捷键帮助
  * （L 键全屏歌词在 lyrics-fullscreen.js 中）
  */
+
+import { openShortcutsHelp } from "./fun-tools.js";
 
 export function initKeyboardShortcuts(state, dom) {
     document.addEventListener("keydown", (e) => {
@@ -52,6 +54,11 @@ export function initKeyboardShortcuts(state, dom) {
                 e.preventDefault();
                 if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
                 else document.documentElement.requestFullscreen().catch(() => {});
+                break;
+
+            case "?":
+                e.preventDefault();
+                openShortcutsHelp();
                 break;
 
             default:

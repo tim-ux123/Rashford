@@ -355,6 +355,40 @@ body.dark-mode .playlist-actions-tray {
     flex-shrink: 0;
 }
 
+/* 播放列表排序下拉菜单 */
+.pl-sort-menu {
+    position: absolute;
+    right: 12px;
+    top: calc(100% + 4px);
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px;
+    min-width: 132px;
+    border-radius: 14px;
+    background: var(--container-bg, rgba(30, 30, 38, 0.92));
+    backdrop-filter: var(--apple-glass-blur, blur(24px));
+    -webkit-backdrop-filter: var(--apple-glass-blur, blur(24px));
+    border: 1px solid var(--apple-glass-border, rgba(255, 255, 255, 0.14));
+    box-shadow: 0 18px 44px -10px rgba(0, 0, 0, 0.4);
+}
+.pl-sort-menu[hidden] { display: none; }
+.pl-sort-menu button {
+    border: none;
+    background: transparent;
+    color: var(--text-color, #e8e8ec);
+    font-family: inherit;
+    font-size: 0.82rem;
+    padding: 9px 12px;
+    border-radius: 9px;
+    cursor: pointer;
+    text-align: left;
+    white-space: nowrap;
+}
+.pl-sort-menu button:hover { background: var(--item-hover-bg, rgba(255, 255, 255, 0.08)); color: var(--primary-color); }
+.playlist-header { position: relative; }
+
 body.dark-mode .playlist-action-btn {
     background: rgba(255, 255, 255, 0.08);
     border: 1px solid rgba(255, 255, 255, 0.12);
@@ -988,6 +1022,16 @@ html.dark-mode.mobile-view .playlist-item-actions button:active {
 
 .dark-mode .lyrics-content > div {
     color: rgba(245, 245, 247, 0.42);
+}
+
+/* 歌词翻译副行（tlyric 就近时间轴对齐） */
+.lyrics-content > div .lyric-trans {
+    display: block;
+    margin-top: 2px;
+    font-size: 0.74em;
+    font-weight: 400;
+    opacity: 0.72;
+    letter-spacing: 0;
 }
 
 .lyrics-content > div:hover {

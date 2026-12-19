@@ -4,7 +4,6 @@
 
 import { FAVORITE_EXPORT_VERSION, API, DOWNLOAD_ICON_SVG } from "../constants.js";
 import { getSongKey, sanitizeImportedSong } from "./playlist.js";
-import { resetPlayerToIdle } from "../core/audio.js";
 import { showNotification } from "./settings.js";
 import { setRadioEnabled } from "./radio.js";
 import { songCoverHtml, requestSongCovers } from "./song-cover.js";
@@ -58,8 +57,48 @@ export function ensureFavoriteFolders(state) {
     return state.favoriteFolders;
 }
 
-function songFolder(song) {
-    return song && typeof song.folder === "string" && song.folder.trim() ? song.folder : DEFAULT_FOLDER;
+/* 一首歌可同时属于多个子分组（folders 数组）；旧数据的单一 folder 字段自动迁移 */
+function songFolders(song) {
+    if (!song) return [];
+    if (Array.isArray(song.folders)) {
+        return song.folders.filter((f) => typeof f === "string" && f.trim() && f !== DEFAULT_FOLDER);
+    }
+    if (typeof song.folder === "string" && song.folder.trim() && song.folder !== DEFAULT_FOLDER) {
+        return [song.folder];
+    }
+    return [];
+}
+
+function addSongToFolder(song, folder) {
+    const list = songFolders(song);
+    if (list.includes(folder)) return false;
+    list.push(folder);
+    song.folders = list;
+    delete song.folder;
+    return true;
+}
+
+function removeSongFromFolder(song, folder) {
+    const list = songFolders(song);
+    if (!list.includes(folder)) return false;
+    song.folders = list.filter((f) => f !== folder);
+    delete song.folder;
+    return true;
+}
+
+function clearSongFolders(song) {
+    song.folders = [];
+    delete song.folder;
+}
+
+function cloneFavoritesForUndo(favorites) {
+    return favorites.map((s) => ({ ...s, folders: songFolders(s) }));
+}
+
+/* 当前是否正停留在某个自定义子分组里（「全部」是总收藏视图，不算子分组） */
+function isCustomFolderView(state) {
+    const active = state && state.activeFavoriteFolder;
+    return Boolean(active && active !== "全部" && active !== DEFAULT_FOLDER);
 }
 
 /* 当前分组下可见的收藏（保留原始数组下标，播放/删除逻辑不受影响；支持搜索关键词与排序） */
@@ -69,7 +108,7 @@ export function getVisibleFavorites(state) {
     const keyword = String(state.favoriteSearchKeyword || "").trim().toLowerCase();
     let list = favorites
         .map((song, index) => ({ song, index }))
-        .filter(({ song }) => !active || active === "全部" || songFolder(song) === active);
+        .filter(({ song }) => !active || active === "全部" || songFolders(song).includes(active));
 
     if (keyword) {
         const words = keyword.split(/\s+/).filter(Boolean);
@@ -110,10 +149,11 @@ export function addFavoriteFolder(state, dom, callbacks = {}) {
         return;
     }
     state.favoriteFolders.push(clean);
-    state.activeFavoriteFolder = clean;
+    // 分组只是「全部收藏」下的子分组：创建后停留在当前视图，方便把歌曲拖进新分组（新收藏仍直接进全部）
+    if (!state.activeFavoriteFolder) state.activeFavoriteFolder = "全部";
     persistFavorites(state, callbacks);
     renderFavorites(state, dom, callbacks);
-    showNotification(`已创建分组 "${clean}"，此后收藏默认归入该组`, "success", dom);
+    showNotification(`已创建分组「${clean}」，可把歌曲拖到分组标签或点「移动到分组」移入`, "success", dom);
 }
 
 export function renameFavoriteFolder(oldName, state, dom, callbacks = {}) {
@@ -128,7 +168,11 @@ export function renameFavoriteFolder(oldName, state, dom, callbacks = {}) {
     }
     state.favoriteFolders = state.favoriteFolders.map((f) => (f === oldName ? clean : f));
     ensureFavoriteSongsArray(state).forEach((s) => {
-        if (songFolder(s) === oldName) s.folder = clean;
+        const list = songFolders(s);
+        if (list.includes(oldName)) {
+            s.folders = list.map((f) => (f === oldName ? clean : f));
+            delete s.folder;
+        }
     });
     if (state.activeFavoriteFolder === oldName) state.activeFavoriteFolder = clean;
     persistFavorites(state, callbacks);
@@ -141,7 +185,7 @@ export async function deleteFavoriteFolder(name, state, dom, callbacks = {}) {
     const favorites = ensureFavoriteSongsArray(state);
     const indices = favorites
         .map((song, index) => ({ song, index }))
-        .filter(({ song }) => songFolder(song) === name)
+        .filter(({ song }) => songFolders(song).includes(name))
         .map(({ index }) => index);
     const choice = await askFolderDeleteChoice(name, indices.length);
     if (!choice || choice === "cancel") return;
@@ -157,12 +201,12 @@ export async function deleteFavoriteFolder(name, state, dom, callbacks = {}) {
     }
 
     favorites.forEach((s) => {
-        if (songFolder(s) === name) s.folder = DEFAULT_FOLDER;
+        removeSongFromFolder(s, name);
     });
     favSelected.clear();
     persistFavorites(state, callbacks);
     renderFavorites(state, dom, callbacks);
-    showNotification(`分组「${name}」已删除，组内歌曲已移回「默认」分组`, "success", dom);
+    showNotification(`分组「${name}」已删除，组内歌曲仍保留在全部收藏`, "success", dom);
 }
 
 export function moveFavoriteToFolder(index, state, dom, callbacks = {}) {
@@ -170,17 +214,27 @@ export function moveFavoriteToFolder(index, state, dom, callbacks = {}) {
     if (!song) return;
     ensureFavoriteFolders(state);
     const input = prompt(
-        `移动《${song.name}》到分组（输入名称，不存在会自动新建）：\n现有：${state.favoriteFolders.filter((f) => f !== DEFAULT_FOLDER).join("、") || "（暂无自定义分组）"}`,
-        songFolder(song)
+        `把《${song.name}》加入分组（可属于多个分组；输入名称，不存在会自动新建；输入「全部」= 移出所有分组，仍保留收藏）：\n现有：${state.favoriteFolders.filter((f) => f !== DEFAULT_FOLDER).join("、") || "（暂无自定义分组）"}`,
+        ""
     );
     if (!input) return;
     const clean = input.trim().slice(0, 12);
-    if (!clean || clean === "全部") return;
+    if (!clean) return;
+    if (clean === "全部" || clean === DEFAULT_FOLDER) {
+        clearSongFolders(song);
+        persistFavorites(state, callbacks);
+        renderFavorites(state, dom, callbacks);
+        showNotification("已移出所有分组，歌曲仍保留在全部收藏", "success", dom);
+        return;
+    }
     if (!state.favoriteFolders.includes(clean)) state.favoriteFolders.push(clean);
-    song.folder = clean;
+    if (!addSongToFolder(song, clean)) {
+        showNotification(`《${song.name}》已在分组「${clean}」中`, "info", dom);
+        return;
+    }
     persistFavorites(state, callbacks);
     renderFavorites(state, dom, callbacks);
-    showNotification(`已移入分组 "${clean}"`, "success", dom);
+    showNotification(`已把《${song.name}》加入分组「${clean}」（不影响其他分组）`, "success", dom);
 }
 
 export function renderFavoriteFolderBar(state, dom, callbacks = {}) {
@@ -189,7 +243,7 @@ export function renderFavoriteFolderBar(state, dom, callbacks = {}) {
     const folders = ensureFavoriteFolders(state);
     const favorites = ensureFavoriteSongsArray(state);
     const countOf = (name) =>
-        name === "全部" ? favorites.length : favorites.filter((s) => songFolder(s) === name).length;
+        name === "全部" ? favorites.length : favorites.filter((s) => songFolders(s).includes(name)).length;
 
     bar.innerHTML = ["全部", ...folders.filter((f) => f !== DEFAULT_FOLDER)]
         .map(
@@ -212,11 +266,11 @@ export function renderFavoriteFolderBar(state, dom, callbacks = {}) {
             state.activeFavoriteFolder = chip.dataset.folder;
             renderFavorites(state, dom, callbacks);
         });
-        // 拖拽歌曲到分组 chip 上 → 移入该分组
+        // 拖拽歌曲到分组 chip 上 → 加入该分组（可同属多个分组）；拖到「全部」chip → 移出所有分组（仍保留收藏）
         chip.addEventListener("dragover", (e) => {
             if (!favDragActive) return;
             const target = chip.dataset.folder;
-            if (!target || target === "全部") return;
+            if (!target) return;
             e.preventDefault();
             try { e.dataTransfer.dropEffect = "move"; } catch (err) {}
             chip.classList.add("drag-over");
@@ -226,7 +280,7 @@ export function renderFavoriteFolderBar(state, dom, callbacks = {}) {
             chip.classList.remove("drag-over");
             if (!favDragActive) return;
             const target = chip.dataset.folder;
-            if (!target || target === "全部") return;
+            if (!target) return;
             e.preventDefault();
             const from = favDragIndex;
             favDragActive = false;
@@ -234,12 +288,19 @@ export function renderFavoriteFolderBar(state, dom, callbacks = {}) {
             const song = ensureFavoriteSongsArray(state)[from];
             if (!song) return;
             ensureFavoriteFolders(state);
+            if (target === "全部") {
+                if (!songFolders(song).length) return;
+                clearSongFolders(song);
+                persistFavorites(state, callbacks);
+                renderFavorites(state, dom, callbacks);
+                showNotification("已移出所有分组，歌曲仍保留在全部收藏", "success", dom);
+                return;
+            }
             if (!state.favoriteFolders.includes(target)) return;
-            if (songFolder(song) === target) return;
-            song.folder = target;
+            if (!addSongToFolder(song, target)) return;
             persistFavorites(state, callbacks);
             renderFavorites(state, dom, callbacks);
-            showNotification(`已移入分组「${target}」`, "success", dom);
+            showNotification(`已加入分组「${target}」（不影响其他分组）`, "success", dom);
         });
         const edit = chip.querySelector("[data-folder-edit]");
         if (edit) edit.addEventListener("click", (e) => {
@@ -422,6 +483,7 @@ export function renderFavorites(state, dom, callbacks = {}) {
 
     const artistTextOf = (song) => (Array.isArray(song.artist) ? song.artist.join(", ") : (song.artist || "未知艺术家"));
     const isCurrentSong = (index) => state.currentList === "favorite" && index === state.currentFavoriteIndex;
+    const folderView = isCustomFolderView(state);
 
     if (favViewMode === "wall") {
         // 封面墙视图：网格卡片
@@ -438,7 +500,7 @@ export function renderFavorites(state, dom, callbacks = {}) {
                     <span class="fav-wall-fallback"><i class="fas fa-music"></i></span>
                     ${favBatchMode
                         ? `<span class="fav-batch-check"><i class="fas fa-check"></i></span>`
-                        : `<button class="fav-wall-remove" type="button" data-fav-wall-remove title="取消收藏" aria-label="取消收藏"><i class="fas fa-xmark"></i></button>`}
+                        : `<button class="fav-wall-remove" type="button" data-fav-wall-remove title="${folderView ? "移出该分组（仍保留在全部收藏）" : "取消收藏"}" aria-label="${folderView ? "移出该分组" : "取消收藏"}"><i class="fas ${folderView ? "fa-folder-minus" : "fa-xmark"}"></i></button>`}
                 </div>
                 <div class="fav-wall-title">${escAttr(song.name || "未知歌曲")}</div>
                 <div class="fav-wall-artist">${escAttr(artistTextOf(song))}</div>
@@ -462,21 +524,21 @@ export function renderFavorites(state, dom, callbacks = {}) {
                 <div class="playlist-item-info">
                     <span class="playlist-item-title">${escAttr(song.name || "未知歌曲")}</span>
                     <span class="playlist-item-artist"> - ${escAttr(artistValue)}</span>
-                    ${state.activeFavoriteFolder === "全部" && songFolder(song) !== DEFAULT_FOLDER ? `<span class="playlist-item-folder"><i class="fas fa-folder"></i> ${escAttr(songFolder(song))}</span>` : ""}
+                    ${state.activeFavoriteFolder === "全部" && songFolders(song).length ? `<span class="playlist-item-folder"><i class="fas fa-folder"></i> ${escAttr(songFolders(song).join(" / "))}</span>` : ""}
                     ${favTime ? `<span class="playlist-item-favtime"><i class="far fa-clock"></i> ${favTime}</span>` : ""}
                 </div>
                 <div class="playlist-item-actions" role="toolbar" aria-label="歌曲操作">
                     <button class="favorite-item-action favorite-item-action--add" type="button" data-favorite-action="add" data-index="${index}" title="添加到播放列表" aria-label="添加到播放列表">
                         <i class="fas fa-plus"></i>
                     </button>
-                    <button class="favorite-item-action favorite-item-action--folder" type="button" data-favorite-action="folder" data-index="${index}" title="移动到分组" aria-label="移动到分组">
-                        <i class="fas fa-folder-open"></i>
+                    <button class="favorite-item-action favorite-item-action--folder" type="button" data-favorite-action="folder" data-index="${index}" title="加入分组（可同属多个分组）" aria-label="加入分组">
+                        <i class="fas fa-folder-plus"></i>
                     </button>
                     <button class="favorite-item-action favorite-item-action--download" type="button" data-favorite-action="download" data-index="${index}" title="下载" aria-label="下载">
                         ${DOWNLOAD_ICON_SVG}
                     </button>
-                    <button class="favorite-item-action favorite-item-action--remove" type="button" data-favorite-action="remove" data-index="${index}" title="从收藏列表移除" aria-label="从收藏列表移除">
-                        <i class="fas fa-trash"></i>
+                    <button class="favorite-item-action favorite-item-action--remove" type="button" data-favorite-action="remove" data-index="${index}" title="${folderView ? "移出该分组（仍保留在全部收藏）" : "取消收藏"}" aria-label="${folderView ? "移出该分组" : "取消收藏"}">
+                        <i class="fas ${folderView ? "fa-folder-minus" : "fa-trash"}"></i>
                     </button>
                 </div>
             </div>`;
@@ -492,68 +554,52 @@ export function renderFavorites(state, dom, callbacks = {}) {
     syncFavoriteSelectionUI(dom, state);
 }
 
-export function removeFavoriteAtIndex(index, state, dom, callbacks = {}) {
+export function removeFavoriteAtIndex(index, state, dom, callbacks = {}, options = {}) {
     const favorites = ensureFavoriteSongsArray(state);
     if (index < 0 || index >= favorites.length) {
         return null;
     }
 
-    if (typeof callbacks.cancelPendingPlayback === "function") {
-        callbacks.cancelPendingPlayback();
+    // 在自定义子分组里点移除：只把这首歌移出该分组，其他分组与「全部收藏」都不受影响
+    const activeFolder = state.activeFavoriteFolder;
+    if (options.fromFolderView && isCustomFolderView(state) && songFolders(favorites[index]).includes(activeFolder)) {
+        const target = favorites[index];
+        const undoSnapshot = cloneFavoritesForUndo(favorites);
+        const undoPrevIndex = state.currentFavoriteIndex;
+        removeSongFromFolder(target, activeFolder);
+        persistFavorites(state, callbacks);
+        renderFavorites(state, dom, callbacks);
+        showNotification(`已从分组「${activeFolder}」移出，仍保留在全部收藏${songFolders(target).length ? "和其他分组" : ""}`, "success", dom);
+        showFavoriteUndo(state, dom, callbacks, undoSnapshot, undoPrevIndex, `已将《${target?.name || "歌曲"}》移出分组「${activeFolder}」`);
+        return null;
     }
 
     const removingSong = favorites[index];
     // 撤销快照：记录删除前的完整收藏与当前下标
-    const undoSnapshot = favorites.map((s) => ({ ...s }));
+    const undoSnapshot = cloneFavoritesForUndo(favorites);
     const undoPrevIndex = state.currentFavoriteIndex;
-    const removingKey = getSongKey(removingSong);
-    const currentKey = state.currentSong ? getSongKey(state.currentSong) : null;
     const isPlayingFavorites = state.currentList === "favorite";
-
-    const isSameSong = Boolean(
-        (removingKey && currentKey && removingKey === currentKey) ||
-        (removingSong?.id && state.currentSong?.id && String(removingSong.id) === String(state.currentSong.id)) ||
-        (removingSong?.name && state.currentSong?.name && removingSong.name === state.currentSong.name)
-    );
-    const removingCurrent = (isPlayingFavorites && state.currentFavoriteIndex === index) || isSameSong;
 
     const [removed] = favorites.splice(index, 1);
 
+    // 关键：删除收藏只影响收藏列表本身，绝不停掉正在播放的歌曲（音频元素与 currentSong 保持不动）
+    if (isPlayingFavorites) {
+        const curIdx = Number.isInteger(state.currentFavoriteIndex) ? state.currentFavoriteIndex : -1;
+        if (favorites.length === 0) {
+            state.currentFavoriteIndex = -1;
+        } else if (curIdx === index) {
+            // 正在播放的收藏被移除：下标指向“下一首”的前一位，播完当前歌后仍能自然接着播下一首
+            state.currentFavoriteIndex = index >= favorites.length ? favorites.length - 1 : index - 1;
+        } else if (curIdx > index) {
+            state.currentFavoriteIndex = curIdx - 1;
+        }
+    } else if (state.currentFavoriteIndex > index) {
+        state.currentFavoriteIndex--;
+    }
     if (favorites.length === 0) {
-        // 收藏夹删空了，彻底停播并重置为空态
         state.currentFavoriteIndex = -1;
         state.favoritePlaybackTime = 0;
         state.favoriteLastSavedPlaybackTime = 0;
-        if (removingCurrent || isPlayingFavorites) {
-            if (typeof callbacks.resetPlayerToIdle === "function") {
-                callbacks.resetPlayerToIdle();
-            } else {
-                resetPlayerToIdle(state, dom, callbacks);
-            }
-        }
-    } else if (removingCurrent) {
-        // 第一时间停止当前正在播放的声音，防止异步加载待播歌曲时旧歌仍出声
-        if (dom && dom.audioPlayer) {
-            try {
-                dom.audioPlayer.pause();
-                dom.audioPlayer.removeAttribute("src");
-                dom.audioPlayer.src = "";
-                dom.audioPlayer.load();
-            } catch (e) {}
-        }
-
-        // 还有其他收藏歌曲，计算顶上来的下一首并纯本地就绪待播（不发 API）
-        let targetIndex = index;
-        if (index >= favorites.length) {
-            targetIndex = favorites.length - 1;
-        }
-        state.currentFavoriteIndex = targetIndex;
-        const nextSong = favorites[targetIndex];
-        if (typeof callbacks.setSongAsPending === "function") {
-            callbacks.setSongAsPending(nextSong, targetIndex, "favorite");
-        }
-    } else if (isPlayingFavorites && state.currentFavoriteIndex > index) {
-        state.currentFavoriteIndex--;
     }
 
     if (typeof callbacks.saveFavoriteState === "function") callbacks.saveFavoriteState();
@@ -587,27 +633,16 @@ export async function toggleFavorite(song, state, dom, callbacks = {}) {
         return;
     }
 
-    // 新增收藏：已建多个分组时先选目标分组；只有默认分组时直接收入
+    // 新增收藏：直接收入「全部歌曲」；分组只是全部收藏下的子集，不影响归属
     ensureFavoriteFolders(state);
-    let targetFolder = null;
-    if (state.favoriteFolders.length > 1) {
-        targetFolder = await askFavoriteFolderChoice(state, dom);
-        if (!targetFolder) return; // 取消收藏
-    }
-    if (!targetFolder) {
-        const active = state.activeFavoriteFolder;
-        targetFolder = active && active !== "全部" ? active : DEFAULT_FOLDER;
-    }
-    if (!state.favoriteFolders.includes(targetFolder)) {
-        state.favoriteFolders.push(targetFolder);
-    }
-    normalizedSong.folder = targetFolder;
+    normalizedSong.folders = normalizedSong.folders || [];
+    delete normalizedSong.folder;
     normalizedSong.favoritedAt = Date.now(); // 记录收藏时间，供排序与展示
     favorites.push(normalizedSong);
     if (typeof callbacks.saveFavoriteState === "function") callbacks.saveFavoriteState();
     renderFavorites(state, dom, callbacks);
-    window.__solaraDebugLog?.(`[收藏更新] 新增收藏: ${normalizedSong.name} → 分组「${targetFolder}」(共 ${favorites.length} 首)`);
-    showNotification(`已收藏到分组「${targetFolder}」`, "success", dom);
+    window.__solaraDebugLog?.(`[收藏更新] 新增收藏: ${normalizedSong.name} → 全部歌曲（默认分组）(共 ${favorites.length} 首)`);
+    showNotification("已收藏到全部歌曲", "success", dom);
 }
 
 export function addAllFavoritesToPlaylist(state, dom, callbacks = {}) {
@@ -657,24 +692,36 @@ export function clearFavorites(state, dom, callbacks = {}) {
         return;
     }
 
-    const isPlayingFavorites = state.currentList === "favorite";
+    // 在自定义子分组里点「清空」：只把歌曲移出该分组（其他分组与全部收藏都不受影响）
+    if (isCustomFolderView(state)) {
+        const activeFolder = state.activeFavoriteFolder;
+        const targets = favorites.filter((s) => songFolders(s).includes(activeFolder));
+        if (!targets.length) return;
+        const snapshot = cloneFavoritesForUndo(favorites);
+        const prevIndex = state.currentFavoriteIndex;
+        targets.forEach((s) => { removeSongFromFolder(s, activeFolder); });
+        favSelected.clear();
+        persistFavorites(state, callbacks);
+        renderFavorites(state, dom, callbacks);
+        showNotification(`已清空分组「${activeFolder}」，歌曲仍保留在全部收藏`, "success", dom);
+        showFavoriteUndo(state, dom, callbacks, snapshot, prevIndex, `已清空分组「${activeFolder}」`);
+        return;
+    }
+
+    // 清空全部收藏同样只清空收藏列表，正在播放的歌曲继续播放，不打断
+    const snapshot = cloneFavoritesForUndo(favorites);
+    const prevIndex = state.currentFavoriteIndex;
     state.favoriteSongs = [];
     state.currentFavoriteIndex = -1;
     state.favoritePlaybackTime = 0;
     state.favoriteLastSavedPlaybackTime = 0;
-
-    if (isPlayingFavorites) {
-        if (typeof callbacks.resetPlayerToIdle === "function") {
-            callbacks.resetPlayerToIdle();
-        } else {
-            resetPlayerToIdle(state, dom, callbacks);
-        }
-    }
+    favSelected.clear();
 
     if (typeof callbacks.saveFavoriteState === "function") callbacks.saveFavoriteState();
-    renderFavorites(state, dom);
+    renderFavorites(state, dom, callbacks);
     if (typeof callbacks.clearLyricsIfLibraryEmpty === "function") callbacks.clearLyricsIfLibraryEmpty();
     showNotification("已清空收藏列表", "success", dom);
+    showFavoriteUndo(state, dom, callbacks, snapshot, prevIndex, "已清空收藏列表");
 }
 
 export function exportFavorites(state, dom) {
@@ -820,6 +867,21 @@ function updateFavoriteToolbarUI(state, dom) {
             addSongsBtn.setAttribute("aria-label", `添加歌曲到「${active}」`);
         }
     }
+    // 子分组视图下，批量删除/清空按钮语义变为「移出分组」（歌曲仍保留在全部收藏）
+    const inFolderView = isCustomFolderView(state);
+    const batchDeleteBtn = document.getElementById("favBatchDeleteBtn");
+    if (batchDeleteBtn) {
+        batchDeleteBtn.textContent = inFolderView ? "移出分组" : "删除";
+        const tip = inFolderView ? "把所选歌曲移出当前分组，仍保留在全部收藏" : "取消收藏所选歌曲";
+        batchDeleteBtn.title = tip;
+        batchDeleteBtn.setAttribute("aria-label", tip);
+    }
+    const clearTip = inFolderView ? "清空当前分组（歌曲仍保留在全部收藏）" : "清空收藏列表";
+    [dom.clearFavoritesBtn, dom.mobileClearFavoritesBtn].forEach((btn) => {
+        if (!btn) return;
+        btn.title = clearTip;
+        btn.setAttribute("aria-label", clearTip);
+    });
 }
 
 function syncFavoriteSelectionUI(dom, state) {
@@ -898,16 +960,25 @@ function batchMoveSelected(state, dom, callbacks = {}) {
     }
     ensureFavoriteFolders(state);
     const currentFolder = state.activeFavoriteFolder && state.activeFavoriteFolder !== "全部" ? state.activeFavoriteFolder : "";
-    const input = prompt(`移动 ${indices.length} 首到分组（输入名称，不存在会自动新建）：\n现有：${state.favoriteFolders.filter((f) => f !== DEFAULT_FOLDER).join("、") || "（暂无自定义分组）"}`, currentFolder);
+    const input = prompt(`把 ${indices.length} 首加入分组（可同属多个分组；输入名称，不存在会自动新建；输入「全部」= 移出所有分组）：\n现有：${state.favoriteFolders.filter((f) => f !== DEFAULT_FOLDER).join("、") || "（暂无自定义分组）"}`, currentFolder);
     if (!input) return;
     const clean = input.trim().slice(0, 12);
-    if (!clean || clean === "全部") return;
+    if (!clean) return;
+    if (clean === "全部" || clean === DEFAULT_FOLDER) {
+        indices.forEach((i) => { clearSongFolders(favorites[i]); });
+        favSelected.clear();
+        persistFavorites(state, callbacks);
+        renderFavorites(state, dom, callbacks);
+        showNotification(`已将 ${indices.length} 首移出所有分组，歌曲仍保留在全部收藏`, "success", dom);
+        return;
+    }
     if (!state.favoriteFolders.includes(clean)) state.favoriteFolders.push(clean);
-    indices.forEach((i) => { favorites[i].folder = clean; });
+    let added = 0;
+    indices.forEach((i) => { if (addSongToFolder(favorites[i], clean)) added++; });
     favSelected.clear();
     persistFavorites(state, callbacks);
     renderFavorites(state, dom, callbacks);
-    showNotification(`已将 ${indices.length} 首移入分组「${clean}」`, "success", dom);
+    showNotification(`已将 ${added} 首加入分组「${clean}」（不影响其他分组）${added < indices.length ? `，${indices.length - added} 首已在该组` : ""}`, "success", dom);
 }
 
 function batchAddSelectedToPlaylist(state, dom, callbacks = {}) {
@@ -944,49 +1015,55 @@ function removeFavoriteIndices(indices, state, dom, callbacks = {}, options = {}
     )).sort((a, b) => a - b);
     if (!unique.length) return 0;
 
-    const snapshot = favorites.map((s) => ({ ...s }));
+    // 在自定义子分组里批量移除：只移出该分组，其他分组与「全部歌曲」都不受影响
+    const activeFolder = state.activeFavoriteFolder;
+    if (options.fromFolderView && isCustomFolderView(state)) {
+        const targets = unique.map((i) => favorites[i]).filter((s) => s && songFolders(s).includes(activeFolder));
+        if (targets.length) {
+            const undoSnapshot = cloneFavoritesForUndo(favorites);
+            const undoPrevIndex = state.currentFavoriteIndex;
+            targets.forEach((s) => { removeSongFromFolder(s, activeFolder); });
+            favSelected.clear();
+            persistFavorites(state, callbacks);
+            renderFavorites(state, dom, callbacks);
+            if (typeof callbacks.updatePlayModeUI === "function") callbacks.updatePlayModeUI();
+            showNotification(`已将 ${targets.length} 首歌曲移出分组「${activeFolder}」，仍保留在全部收藏`, "success", dom);
+            showFavoriteUndo(state, dom, callbacks, undoSnapshot, undoPrevIndex, `已移出分组「${activeFolder}」的 ${targets.length} 首歌曲`);
+            return 0;
+        }
+    }
+
+    const snapshot = cloneFavoritesForUndo(favorites);
     const prevIndex = state.currentFavoriteIndex;
-    const removingSongs = unique.map((i) => favorites[i]);
-    const removingKeys = new Set(removingSongs.map(getSongKey).filter(Boolean));
-    const currentKey = state.currentSong ? getSongKey(state.currentSong) : null;
     const isPlayingFavorites = state.currentList === "favorite";
-    const currentRemoved = isPlayingFavorites && (
-        unique.includes(state.currentFavoriteIndex) ||
-        (currentKey && removingKeys.has(currentKey))
-    );
+    const curIdx = Number.isInteger(state.currentFavoriteIndex) ? state.currentFavoriteIndex : -1;
+    const removedBeforeCur = isPlayingFavorites && curIdx >= 0 ? unique.filter((i) => i < curIdx).length : 0;
+    const curRemoved = isPlayingFavorites && unique.includes(curIdx);
 
     for (let k = unique.length - 1; k >= 0; k--) {
         favorites.splice(unique[k], 1);
     }
 
+    // 删除/移除收藏只改收藏列表，绝不停掉正在播放的歌曲
+    if (isPlayingFavorites) {
+        if (favorites.length === 0) {
+            state.currentFavoriteIndex = -1;
+        } else if (curRemoved) {
+            const nextPos = curIdx - removedBeforeCur;
+            state.currentFavoriteIndex = nextPos < favorites.length ? nextPos - 1 : favorites.length - 1;
+        } else if (curIdx >= 0) {
+            state.currentFavoriteIndex = Math.min(favorites.length - 1, Math.max(0, curIdx - removedBeforeCur));
+        }
+    } else if (state.currentFavoriteIndex >= 0) {
+        const removedBefore = unique.filter((i) => i < state.currentFavoriteIndex).length;
+        state.currentFavoriteIndex = favorites.length
+            ? Math.min(favorites.length - 1, Math.max(0, state.currentFavoriteIndex - removedBefore))
+            : -1;
+    }
     if (favorites.length === 0) {
         state.currentFavoriteIndex = -1;
         state.favoritePlaybackTime = 0;
         state.favoriteLastSavedPlaybackTime = 0;
-        if (isPlayingFavorites || currentRemoved) {
-            if (typeof callbacks.cancelPendingPlayback === "function") callbacks.cancelPendingPlayback();
-            if (typeof callbacks.resetPlayerToIdle === "function") callbacks.resetPlayerToIdle();
-            else resetPlayerToIdle(state, dom, callbacks);
-        }
-    } else if (currentRemoved) {
-        if (typeof callbacks.cancelPendingPlayback === "function") callbacks.cancelPendingPlayback();
-        if (dom && dom.audioPlayer) {
-            try {
-                dom.audioPlayer.pause();
-                dom.audioPlayer.removeAttribute("src");
-                dom.audioPlayer.src = "";
-                dom.audioPlayer.load();
-            } catch (e) {}
-        }
-        let target = unique[0];
-        if (target >= favorites.length) target = favorites.length - 1;
-        state.currentFavoriteIndex = target;
-        if (isPlayingFavorites && typeof callbacks.setSongAsPending === "function") {
-            callbacks.setSongAsPending(favorites[target], target, "favorite");
-        }
-    } else if (isPlayingFavorites) {
-        const removedBefore = unique.filter((i) => i < state.currentFavoriteIndex).length;
-        state.currentFavoriteIndex = Math.max(0, state.currentFavoriteIndex - removedBefore);
     }
 
     favSelected.clear();
@@ -1011,7 +1088,7 @@ function askFolderDeleteChoice(name, count) {
             <div class="fav-dialog-actions">
               <button type="button" class="fav-modal-btn ghost" data-choice="cancel">取消</button>
               ${count > 0
-                  ? `<button type="button" class="fav-modal-btn ghost" data-choice="move">移回「默认」分组</button>
+                  ? `<button type="button" class="fav-modal-btn ghost" data-choice="move">仅删除分组（歌曲保留在全部收藏）</button>
                      <button type="button" class="fav-modal-btn danger" data-choice="remove">连同歌曲一并取消收藏</button>`
                   : `<button type="button" class="fav-modal-btn danger" data-choice="move">确认删除</button>`}
             </div>
@@ -1034,7 +1111,7 @@ function askFolderDeleteChoice(name, count) {
     });
 }
 
-/* 向当前收藏分组添加歌曲：可从播放列表 / 在线搜索 / 其他分组选择并勾选加入 */
+/* 向当前收藏分组添加歌曲：只能从「全部收藏」里已经点过爱心的歌曲中选择，不会把未收藏的歌塞进收藏 */
 function openAddSongsToFolderModal(state, dom, callbacks = {}) {
     const folder = state.activeFavoriteFolder;
     if (!folder || folder === "全部") {
@@ -1044,7 +1121,7 @@ function openAddSongsToFolderModal(state, dom, callbacks = {}) {
     ensureFavoriteFolders(state);
     if (!state.favoriteFolders.includes(folder)) state.favoriteFolders.push(folder);
     const favorites = ensureFavoriteSongsArray(state);
-    const existingSnapshot = favorites.slice(); // 渲染时用于标注"当前在 xx 分组"
+    const candidates = favorites.filter((s) => !songFolders(s).includes(folder));
 
     const overlay = document.createElement("div");
     overlay.className = "modal-overlay fav-dialog-overlay";
@@ -1052,43 +1129,32 @@ function openAddSongsToFolderModal(state, dom, callbacks = {}) {
       <div class="modal-content fav-dialog-content fav-add-songs-modal" role="dialog" aria-modal="true" aria-label="添加歌曲到分组">
         <div class="fav-add-header">
           <div>
-            <div class="fav-dialog-title">添加歌曲到「${escAttr(folder)}」</div>
-            <div class="fav-dialog-desc">从下方选择歌曲并勾选，确认后自动收藏并归入该分组</div>
+            <div class="fav-dialog-title">从全部收藏添加到「${escAttr(folder)}」</div>
+            <div class="fav-dialog-desc">只能从已收藏（点过爱心）的歌曲里选；未点过爱心的歌不会出现在这里</div>
           </div>
           <button type="button" class="fav-add-close" data-add-close aria-label="关闭">
             <svg class="apple-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
         </div>
-        <div class="fav-add-tabs">
-          <button type="button" class="fav-add-tab active" data-add-tab="playlist">播放列表</button>
-          <button type="button" class="fav-add-tab" data-add-tab="online">在线搜索</button>
-          <button type="button" class="fav-add-tab" data-add-tab="other">其他分组</button>
-        </div>
-        <div class="fav-add-search" hidden>
-          <input type="search" class="fav-add-search-input" placeholder="输入歌名或歌手，回车搜索在线歌曲" autocomplete="off">
-          <button type="button" class="fav-add-search-btn">搜索</button>
+        <div class="fav-add-search">
+          <input type="search" class="fav-add-search-input" placeholder="在已收藏的歌曲里搜索歌名 / 歌手" autocomplete="off">
         </div>
         <div class="fav-add-list"></div>
         <div class="fav-add-footer">
           <span class="fav-add-count">已选 0 首</span>
           <div class="fav-modal-actions-row">
             <button type="button" class="fav-modal-btn ghost" data-add-close>取消</button>
-            <button type="button" class="fav-modal-btn primary" data-add-confirm disabled>添加到分组</button>
+            <button type="button" class="fav-modal-btn primary" data-add-confirm disabled>加入分组</button>
           </div>
         </div>
       </div>`;
     document.body.appendChild(overlay);
 
     const listEl = overlay.querySelector(".fav-add-list");
-    const searchWrap = overlay.querySelector(".fav-add-search");
     const searchInput = overlay.querySelector(".fav-add-search-input");
     const countEl = overlay.querySelector(".fav-add-count");
     const confirmBtn = overlay.querySelector("[data-add-confirm]");
-    const selected = new Map(); // key -> song
-    let currentTab = "playlist";
-    let onlineResults = [];
-    let onlineLoading = false;
-
+    const selected = new Map();
     const keyOf = (song) => getSongKey(song) || `${song.source || "netease"}:${song.id || song.name}`;
     const syncCount = () => {
         countEl.textContent = `已选 ${selected.size} 首`;
@@ -1103,18 +1169,28 @@ function openAddSongsToFolderModal(state, dom, callbacks = {}) {
         });
     };
 
-    const renderRows = (songs, emptyText) => {
+    const renderRows = () => {
+        const kw = searchInput.value.trim().toLowerCase();
+        const shown = candidates.filter((song) => {
+            if (!kw) return true;
+            const artist = Array.isArray(song.artist) ? song.artist.join(" ") : (song.artist || "");
+            return `${song.name || ""} ${artist} ${song.album || ""}`.toLowerCase().includes(kw);
+        });
         listEl.innerHTML = "";
-        if (!songs.length) {
-            listEl.innerHTML = `<div class="fav-add-empty">${emptyText}</div>`;
+        if (!candidates.length) {
+            listEl.innerHTML = `<div class="fav-add-empty">全部收藏里没有其他歌曲可以加入了，先去点爱心收藏更多歌吧</div>`;
+            syncCount();
             return;
         }
-        songs.forEach((song) => {
-            if (!song || typeof song !== "object") return;
+        if (!shown.length) {
+            listEl.innerHTML = `<div class="fav-add-empty">没有找到匹配的已收藏歌曲</div>`;
+            syncCount();
+            return;
+        }
+        shown.forEach((song) => {
             const key = keyOf(song);
-            if (selected.has(key)) selected.set(key, song);
             const row = document.createElement("div");
-            row.className = "fav-add-row";
+            row.className = "fav-add-row" + (selected.has(key) ? " is-selected" : "");
             row.dataset.key = key;
 
             const cb = document.createElement("input");
@@ -1131,9 +1207,8 @@ function openAddSongsToFolderModal(state, dom, callbacks = {}) {
             const sub = document.createElement("div");
             sub.className = "fav-add-sub";
             const artist = Array.isArray(song.artist) ? song.artist.join(" / ") : (song.artist || "未知艺术家");
-            const existing = existingSnapshot.find((f) => getSongKey(f) === key);
-            const note = existing ? ` · 当前在「${songFolder(existing)}」` : "";
-            sub.textContent = `${artist}${note}`;
+            const cur = songFolders(song);
+            sub.textContent = `${artist}${cur.length ? ` · 已在「${cur.join("、")}」` : " · 当前未分组"}`;
             info.appendChild(title);
             info.appendChild(sub);
 
@@ -1150,43 +1225,12 @@ function openAddSongsToFolderModal(state, dom, callbacks = {}) {
             });
             listEl.appendChild(row);
         });
-        requestSongCovers(songs);
+        requestSongCovers(shown);
         updateRowStates();
         syncCount();
     };
 
-    const switchTab = (tab) => {
-        currentTab = tab;
-        overlay.querySelectorAll(".fav-add-tab").forEach((btn) => btn.classList.toggle("active", btn.dataset.addTab === tab));
-        searchWrap.hidden = tab !== "online";
-        if (tab === "playlist") {
-            const songs = Array.isArray(state.playlistSongs) ? state.playlistSongs : [];
-            renderRows(songs, "播放列表是空的，可以切到「在线搜索」直接搜歌添加");
-        } else if (tab === "online") {
-            if (onlineResults.length) renderRows(onlineResults, "没有找到相关歌曲");
-            else listEl.innerHTML = '<div class="fav-add-empty">输入歌名或歌手后回车，搜索在线歌曲</div>';
-        } else {
-            const others = ensureFavoriteSongsArray(state).filter((s) => songFolder(s) !== folder);
-            renderRows(others, "没有其他分组的收藏歌曲");
-        }
-    };
-
-    const doOnlineSearch = async () => {
-        const kw = searchInput.value.trim();
-        if (!kw || onlineLoading) return;
-        onlineLoading = true;
-        listEl.innerHTML = '<div class="fav-add-empty">搜索中…</div>';
-        try {
-            const res = await API.search(kw, state.searchSource || "netease", 20, 1);
-            onlineResults = Array.isArray(res) ? res : [];
-            if (currentTab === "online") renderRows(onlineResults, "没有找到相关歌曲");
-        } catch (e) {
-            if (currentTab === "online") listEl.innerHTML = '<div class="fav-add-empty">搜索失败，请稍后重试</div>';
-        } finally {
-            onlineLoading = false;
-        }
-    };
-
+    searchInput.addEventListener("input", renderRows);
     let closed = false;
     const close = () => {
         if (closed) return;
@@ -1196,117 +1240,36 @@ function openAddSongsToFolderModal(state, dom, callbacks = {}) {
         setTimeout(() => overlay.remove(), 220);
     };
     const onKey = (e) => { if (e.key === "Escape") close(); };
-
     overlay.addEventListener("click", (e) => {
         if (e.target === overlay) { close(); return; }
         if (e.target.closest("[data-add-close]")) { close(); return; }
-        const tabBtn = e.target.closest("[data-add-tab]");
-        if (tabBtn) { switchTab(tabBtn.dataset.addTab); return; }
-    });
-    overlay.querySelector(".fav-add-search-btn").addEventListener("click", doOnlineSearch);
-    searchInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
-            e.preventDefault();
-            doOnlineSearch();
-        }
     });
 
     confirmBtn.addEventListener("click", () => {
         const all = ensureFavoriteSongsArray(state);
-        ensureFavoriteFolders(state);
-        if (!state.favoriteFolders.includes(folder)) state.favoriteFolders.push(folder);
-        let added = 0;
         let moved = 0;
         let skipped = 0;
         selected.forEach((song) => {
             const key = keyOf(song);
             const existing = all.find((f) => getSongKey(f) === key);
-            if (existing) {
-                if (songFolder(existing) === folder) { skipped++; return; }
-                existing.folder = folder;
-                moved++;
-            } else {
-                const normalized = sanitizeImportedSong(song) || { ...song };
-                normalized.folder = folder;
-                normalized.favoritedAt = Date.now();
-                all.push(normalized);
-                added++;
-            }
+            if (!existing || !addSongToFolder(existing, folder)) { skipped++; return; }
+            moved++;
         });
-        if (added + moved > 0) {
+        if (moved > 0) {
             if (typeof callbacks.saveFavoriteState === "function") callbacks.saveFavoriteState();
             else if (typeof window.__rashfordSaveFavorites === "function") window.__rashfordSaveFavorites();
             renderFavorites(state, dom, callbacks);
-            const parts = [];
-            if (added) parts.push(`新增 ${added} 首`);
-            if (moved) parts.push(`移入 ${moved} 首`);
-            const skipHint = skipped > 0 ? `（${skipped} 首已在该分组）` : "";
-            showNotification(`已向分组「${folder}」${parts.join("、")}${skipHint}`, "success", dom);
+            const skipHint = skipped > 0 ? `（${skipped} 首已在当前分组）` : "";
+            showNotification(`已将 ${moved} 首已收藏歌曲加入分组「${folder}」${skipHint}`, "success", dom);
         } else {
-            showNotification("所选歌曲已在该分组中", "info", dom);
+            showNotification("所选歌曲已在当前分组中", "info", dom);
         }
         close();
     });
 
     document.addEventListener("keydown", onKey);
+    renderRows();
     requestAnimationFrame(() => overlay.classList.add("show"));
-    switchTab("playlist");
-}
-
-/* 收藏分组选择弹窗：点爱心收藏时让用户选择放入哪个已有分组（或新建） */
-function askFavoriteFolderChoice(state, dom) {
-    return new Promise((resolve) => {
-        ensureFavoriteFolders(state);
-        // 「默认」分组不对用户展示，收藏弹窗只列出自建分组
-        const folders = state.favoriteFolders.filter((f) => f !== DEFAULT_FOLDER);
-        const active = state.activeFavoriteFolder;
-        const overlay = document.createElement("div");
-        overlay.className = "modal-overlay fav-dialog-overlay";
-        overlay.innerHTML = `
-          <div class="modal-content fav-dialog-content fav-folder-pick" role="dialog" aria-modal="true" aria-label="选择收藏分组">
-            <div class="fav-dialog-title">收藏到哪个分组？</div>
-            <div class="fav-dialog-desc">选择后这首歌会直接收藏并归入该分组</div>
-            <div class="fav-folder-pick-list">
-              ${folders.map((f) => `
-                <button type="button" class="fav-folder-pick-item${f === active ? " is-current" : ""}" data-folder="${escAttr(f)}">
-                  <i class="fas fa-folder"></i><span>${escAttr(f)}</span>
-                </button>`).join("")}
-              <button type="button" class="fav-folder-pick-item fav-folder-pick-new" data-folder-new="1">
-                <i class="fas fa-plus"></i><span>新建分组…</span>
-              </button>
-            </div>
-            <div class="fav-dialog-actions">
-              <button type="button" class="fav-modal-btn ghost" data-choice="cancel">取消</button>
-            </div>
-          </div>`;
-        const finish = (val) => {
-            overlay.classList.remove("show");
-            document.removeEventListener("keydown", onKey);
-            setTimeout(() => overlay.remove(), 220);
-            resolve(val);
-        };
-        const onKey = (e) => { if (e.key === "Escape") finish(null); };
-        overlay.addEventListener("click", (e) => {
-            if (e.target === overlay) { finish(null); return; }
-            const folderBtn = e.target.closest("[data-folder]");
-            if (folderBtn) { finish(folderBtn.dataset.folder); return; }
-            if (e.target.closest("[data-folder-new]")) {
-                const input = prompt("新分组名称（不超过 12 字）：");
-                if (!input) return;
-                const clean = input.trim().slice(0, 12);
-                if (!clean || clean === "全部") {
-                    showNotification("分组名称无效", "warning", dom);
-                    return;
-                }
-                finish(clean);
-                return;
-            }
-            if (e.target.closest('[data-choice="cancel"]')) finish(null);
-        });
-        document.addEventListener("keydown", onKey);
-        document.body.appendChild(overlay);
-        requestAnimationFrame(() => overlay.classList.add("show"));
-    });
 }
 
 /* 撤销条 */
@@ -1351,7 +1314,7 @@ function showFavoriteUndo(state, dom, callbacks, snapshot, prevIndex, message) {
 function undoFavoriteChange() {
     if (!favUndoState) return;
     const { snapshot, prevIndex, state, dom, callbacks } = favUndoState;
-    state.favoriteSongs = snapshot.map((s) => ({ ...s }));
+    state.favoriteSongs = snapshot.map((s) => ({ ...s, folders: songFolders(s) }));
     state.currentFavoriteIndex = prevIndex;
     if (typeof callbacks?.saveFavoriteState === "function") callbacks.saveFavoriteState();
     else if (typeof window.__rashfordSaveFavorites === "function") window.__rashfordSaveFavorites();
@@ -1494,6 +1457,7 @@ export function initFavoriteEnhancements(state, dom, callbacks = {}) {
                 return;
             }
             removeFavoriteIndices(Array.from(favSelected), state, dom, favoriteCallbacks, {
+                fromFolderView: true,
                 message: `已删除 ${favSelected.size} 首收藏`,
             });
         });
@@ -1510,7 +1474,7 @@ export function initFavoriteEnhancements(state, dom, callbacks = {}) {
             const index = Number(card.dataset.index);
             e.stopPropagation();
             if (e.target.closest("[data-fav-wall-remove]")) {
-                removeFavoriteAtIndex(index, state, dom, favoriteCallbacks);
+                removeFavoriteAtIndex(index, state, dom, favoriteCallbacks, { fromFolderView: true });
                 return;
             }
             if (favBatchMode) {

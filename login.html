@@ -808,6 +808,15 @@
         <span style="opacity:.7;">→</span>
       </a>
 
+      <!-- 公网访问地址提示（本机访问且隧道在跑时显示，重启后地址会变） -->
+      <div id="tunnel-info" style="display:none;margin-top:2px;padding:10px 12px;border-radius:14px;border:1px dashed var(--border-color);background:var(--component-bg);">
+        <div style="font-size:0.72rem;color:var(--text-secondary-color);margin-bottom:5px;">🌐 当前公网访问地址（隧道重启后会变化）</div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <code id="tunnel-url" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.78rem;color:var(--text-color);"></code>
+          <button type="button" id="tunnel-copy" style="flex:none;border:1px solid var(--border-color);background:transparent;color:var(--text-secondary-color);border-radius:9px;padding:5px 10px;font-size:0.74rem;cursor:pointer;font-family:inherit;">复制</button>
+        </div>
+      </div>
+
       <!-- 底部安全状态胶囊 -->
       <footer class="login-footer" aria-live="polite">
         <div class="security-capsule">
@@ -1058,6 +1067,31 @@
           setTimeout(() => passwordInput.focus(), 250);
         }
       });
+
+      // 11. 公网隧道地址提示与一键复制（仅本机访问且隧道地址与当前不同时显示）
+      (function () {
+        const box = document.getElementById("tunnel-info");
+        const urlEl = document.getElementById("tunnel-url");
+        const copyBtn = document.getElementById("tunnel-copy");
+        if (!box || !urlEl || !copyBtn) return;
+        if (!["127.0.0.1", "localhost", "::1"].includes(location.hostname)) return;
+        fetch("/api/public-url").then((r) => (r.ok ? r.json() : null)).then((d) => {
+          const url = d && d.url;
+          if (!url || url.includes(location.host)) return;
+          urlEl.textContent = url;
+          box.style.display = "block";
+        }).catch(() => {});
+        copyBtn.addEventListener("click", async () => {
+          const done = () => { copyBtn.textContent = "已复制"; setTimeout(() => { copyBtn.textContent = "复制"; }, 1600); };
+          try { await navigator.clipboard.writeText(urlEl.textContent); done(); }
+          catch (_) {
+            const r = document.createRange(); r.selectNodeContents(urlEl);
+            const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+            try { if (document.execCommand("copy")) done(); } catch (__) {}
+            s.removeAllRanges();
+          }
+        });
+      })();
     })();
   </script>
 </body>

@@ -4,12 +4,13 @@
 
 import { API } from "../constants.js";
 
-export function parseLyrics(lyricText, state) {
+export function parseLyrics(lyricText, state, transText) {
+    const lineRe = /\[(\d{2}):(\d{2})\.(\d{2,3})\](.*)/;
     const lines = lyricText.split('\n');
     const lyrics = [];
 
     lines.forEach(line => {
-        const match = line.match(/\[(\d{2}):(\d{2})\.(\d{2,3})\](.*)/);
+        const match = line.match(lineRe);
         if (match) {
             const minutes = parseInt(match[1]);
             const seconds = parseInt(match[2]);
@@ -22,6 +23,30 @@ export function parseLyrics(lyricText, state) {
             }
         }
     });
+
+    // 翻译双行：把 tlyric 按时间轴就近对齐到主歌词行（容差 0.6 秒）
+    if (transText) {
+        const trans = [];
+        transText.split('\n').forEach(line => {
+            const match = line.match(lineRe);
+            if (!match) return;
+            const text = match[4].trim();
+            if (!text) return;
+            const time = parseInt(match[1]) * 60 + parseInt(match[2]) + parseInt(match[3].padEnd(3, '0')) / 1000;
+            trans.push({ time, text });
+        });
+        trans.sort((a, b) => a.time - b.time);
+        lyrics.forEach(l => {
+            let best = null;
+            let bestDiff = 0.601;
+            for (const t of trans) {
+                const diff = Math.abs(t.time - l.time);
+                if (diff < bestDiff) { bestDiff = diff; best = t; }
+                if (t.time - l.time > 0.601) break;
+            }
+            if (best) l.trans = best.text;
+        });
+    }
 
     state.lyricsData = lyrics.sort((a, b) => a.time - b.time);
 }
@@ -122,7 +147,7 @@ export function scrollToCurrentLyric(element, containerOverride, dom, smooth = t
 
 export function displayLyrics(state, dom) {
     const lyricsHtml = state.lyricsData.map((lyric, index) =>
-        `<div data-time="${lyric.time}" data-index="${index}">${lyric.text}</div>`
+        `<div data-time="${lyric.time}" data-index="${index}">${lyric.text}${lyric.trans ? `<span class="lyric-trans">${lyric.trans}</span>` : ""}</div>`
     ).join("");
     setLyricsContentHtml(lyricsHtml, dom);
     // 换歌换词：滚动位置立即归零，避免沿用上一首的滚动位置产生回弹/平滑长滑动
@@ -196,7 +221,7 @@ export async function prefetchLyrics(song) {
     try {
         const lyricData = await API.fetchJson(API.getLyric(song));
         if (lyricData && lyricData.lyric) {
-            lyricsMemoryCache.set(cacheKey, lyricData.lyric);
+            lyricsMemoryCache.set(cacheKey, { lyric: lyricData.lyric, trans: lyricData.tlyric || "" });
         }
     } catch (e) {
         // 预热失败不影响播放，切歌时 loadLyrics 仍会正常请求
@@ -216,7 +241,7 @@ export async function loadLyrics(song, state, dom, debugLogger = null, retried =
     if (lyricsMemoryCache.has(cacheKey)) {
         const cachedLyric = lyricsMemoryCache.get(cacheKey);
         log(`[歌词缓存] 命中内存缓存，无需请求网络`);
-        parseLyrics(cachedLyric, state);
+        parseLyrics(cachedLyric.lyric, state, cachedLyric.trans);
         if (dom.lyrics) {
             dom.lyrics.classList.remove("empty");
             dom.lyrics.dataset.placeholder = "default";
@@ -235,8 +260,8 @@ export async function loadLyrics(song, state, dom, debugLogger = null, retried =
         if (state.currentSong !== song) return;
 
         if (lyricData && lyricData.lyric) {
-            lyricsMemoryCache.set(cacheKey, lyricData.lyric);
-            parseLyrics(lyricData.lyric, state);
+            lyricsMemoryCache.set(cacheKey, { lyric: lyricData.lyric, trans: lyricData.tlyric || "" });
+            parseLyrics(lyricData.lyric, state, lyricData.tlyric);
             if (dom.lyrics) {
                 dom.lyrics.classList.remove("empty");
                 dom.lyrics.dataset.placeholder = "default";

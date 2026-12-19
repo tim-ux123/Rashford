@@ -71,6 +71,8 @@ export const STORAGE_KEYS_TO_SYNC = new Set([
     "searchSource",
     "lastSearchState.v1",
     "radarSettings",
+    "rashfordListenStats.v1",
+    "rashfordArtistPics.v1",
 ]);
 
 export const PALETTE_STORAGE_KEY = "paletteCache.v3";

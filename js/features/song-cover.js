@@ -46,22 +46,46 @@ export function songCoverHtml(song, size = 100, extraClass = "") {
         + `</span>`;
 }
 
+function applyCoverToEl(el, url) {
+    if (!el || !url || typeof document === "undefined") return;
+    const src = url.includes("?param=") ? url : `${url}?param=100y100`;
+    let img = el.querySelector("img");
+    if (!img) {
+        img = document.createElement("img");
+        img.alt = "";
+        img.loading = "lazy";
+        img.referrerPolicy = "no-referrer";
+        img.addEventListener("error", () => img.remove(), { once: true });
+        el.appendChild(img);
+    }
+    if (img.getAttribute("src") !== src) img.src = src;
+}
+
 function applyCoverToDom(key, url) {
     if (!key || !url || typeof document === "undefined") return;
-    const src = url.includes("?param=") ? url : `${url}?param=100y100`;
-    document.querySelectorAll(".song-cover[data-cover-key]").forEach((el) => {
+    document.querySelectorAll(".song-cover[data-cover-key], .search-result-cover[data-cover-key]").forEach((el) => {
         if (el.dataset.coverKey !== key) return;
-        let img = el.querySelector("img");
-        if (!img) {
-            img = document.createElement("img");
-            img.alt = "";
-            img.loading = "lazy";
-            img.referrerPolicy = "no-referrer";
-            img.addEventListener("error", () => img.remove(), { once: true });
-            el.appendChild(img);
-        }
-        if (img.getAttribute("src") !== src) img.src = src;
+        applyCoverToEl(el, url);
     });
+}
+
+/* 非网易云源（酷我/JOOX 等）搜索结果常缺封面：按歌名+歌手在网易云反查同曲封面 */
+function normCoverText(v) {
+    return String(v || "").toLowerCase().replace(/[\s\p{P}·]/gu, "");
+}
+
+/* 去掉 (DJ版)【live】等版本后缀后的基础歌名，用于放宽匹配与反查关键词 */
+function baseCoverName(name) {
+    return normCoverText(String(name || "").replace(/[（(【\[|].*$/, ""));
+}
+
+/* 反查用关键词：用去掉版本后缀的原始歌名，网易云搜索命中率更高 */
+function cleanCoverSearchName(name) {
+    return String(name || "").replace(/[（(【\[|].*$/, "").trim();
+}
+
+function artistTextOfSong(song) {
+    return Array.isArray(song.artist) ? song.artist.join(" ") : String(song.artist || song.artists || "");
 }
 
 function enqueueCover(song) {
@@ -74,9 +98,38 @@ function enqueueCover(song) {
         coverCache.set(key, direct);
         return;
     }
-    // 仅网易云纯数字 ID 走快路径取图（需 sid=歌曲ID 与 id=封面ID）
     const source = typeof song.source === "string" && song.source.trim() ? song.source.trim().toLowerCase() : "netease";
-    if (source !== "netease") return;
+    if (source !== "netease") {
+        // JOOX 封面有固定直链规律，可直接拼 URL，绕开上游 pic 接口偶发全节点失败
+        if (source === "joox") {
+            const picId = String(song.pic_id ?? "").trim();
+            const urlId = String(song.url_id ?? song.id ?? "").trim();
+            const raw = /^[0-9a-f]{16}$/i.test(picId) ? picId : (picId || urlId);
+            if (raw) {
+                const direct = `https://image.joox.com/JOOXcover/0/${encodeURIComponent(raw)}/300`;
+                coverCache.set(key, direct);
+                applyCoverToDom(key, direct);
+                return;
+            }
+        }
+        // 其他源返回 pic_id：走 types=pic 取图
+        const picId = String(song.pic_id ?? "").trim();
+        const urlId = String(song.url_id ?? song.id ?? "").trim();
+        if (picId || urlId) {
+            coverCache.set(key, "__pending__");
+            coverQueue.push({ key, song: { ...song, pic_id: picId || urlId, id: urlId || picId } });
+            drainCoverQueue();
+            return;
+        }
+        // 酷我等源无任何封面字段：跨源反查（歌名一致，忽略标点/空格与 (DJ版) 类后缀差异）才采用
+        const name = String(song.name || "").trim();
+        if (!name) return;
+        coverCache.set(key, "__pending__");
+        coverQueue.push({ key, cross: true, song: { ...song } });
+        drainCoverQueue();
+        return;
+    }
+    // 网易云纯数字 ID 走快路径取图（需 sid=歌曲ID 与 id=封面ID）
     const sid = song.id ?? song.url_id;
     const picId = song.pic_id ?? song.id;
     if (!sid || !/^\d+$/.test(String(sid))) return;
@@ -89,20 +142,68 @@ function enqueueCover(song) {
 function drainCoverQueue() {
     if (workersRunning) return;
     workersRunning = true;
+    const requeue = (item, delay) => {
+        setTimeout(() => {
+            coverQueue.push(item);
+            drainCoverQueue();
+        }, delay);
+    };
+    const settle = (item, url) => {
+        if (url) {
+            coverCache.set(item.key, url);
+            applyCoverToDom(item.key, url);
+        } else {
+            coverCache.set(item.key, "");
+        }
+    };
+    const crossResolve = async (item) => {
+        const keyword = `${cleanCoverSearchName(item.song.name)} ${artistTextOfSong(item.song)}`.trim();
+        const res = await API.search(keyword, "netease", 5, 1);
+        const list = Array.isArray(res) ? res : [];
+        const target = normCoverText(item.song.name);
+        const targetBase = baseCoverName(item.song.name);
+        const withPic = list.filter((s) => s && s.pic);
+        const hit = withPic.find((s) => normCoverText(s.name) === target)
+            || (targetBase ? withPic.find((s) => baseCoverName(s.name) === targetBase) : null);
+        return hit ? String(hit.pic) : "";
+    };
     const worker = async () => {
         while (coverQueue.length) {
             const item = coverQueue.shift();
             try {
+                if (item.cross) {
+                    const url = await crossResolve(item);
+                    if (!url && (item.attempt || 0) < 1) {
+                        item.attempt = (item.attempt || 0) + 1;
+                        requeue(item, 2000);
+                        continue;
+                    }
+                    settle(item, url);
+                    continue;
+                }
                 const data = await API.fetchJson(API.getPicUrl(item.song));
                 const url = data && typeof data.url === "string" ? data.url : "";
                 if (url) {
-                    coverCache.set(item.key, url);
-                    applyCoverToDom(item.key, url);
+                    settle(item, url);
+                } else if ((item.attempt || 0) < 2) {
+                    // 上游节点偶发全挂（all api nodes failed）：延迟重试而不是永久记空
+                    item.attempt = (item.attempt || 0) + 1;
+                    requeue(item, 1500 * item.attempt);
+                } else if (item.song.name) {
+                    // 重试仍失败 → 跨源反查兜底
+                    coverQueue.push({ key: item.key, cross: true, song: item.song });
                 } else {
-                    coverCache.set(item.key, "");
+                    settle(item, "");
                 }
             } catch (e) {
-                coverCache.set(item.key, "");
+                if ((item.attempt || 0) < 2) {
+                    item.attempt = (item.attempt || 0) + 1;
+                    requeue(item, 1500 * item.attempt);
+                } else if (!item.cross && item.song.name) {
+                    coverQueue.push({ key: item.key, cross: true, song: item.song });
+                } else {
+                    settle(item, "");
+                }
             }
         }
     };
@@ -116,4 +217,16 @@ function drainCoverQueue() {
 export function requestSongCovers(songs) {
     if (!Array.isArray(songs)) return;
     songs.forEach((song) => enqueueCover(song));
+}
+
+/** 给一个封面容器挂上异步补图（搜索结果等非 songCoverHtml 结构使用） */
+export function hydrateSongCover(el, song) {
+    if (!el || !song) return;
+    const key = songCoverKey(song);
+    if (!key) return;
+    el.dataset.coverKey = key;
+    enqueueCover(song);
+    // 元素此时可能还没插入文档，同步命中缓存时直接补到本元素
+    const cached = coverCache.get(key);
+    if (cached && cached !== "__pending__") applyCoverToEl(el, cached);
 }

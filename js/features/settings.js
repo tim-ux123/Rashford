@@ -185,57 +185,7 @@ export async function saveSettings(dom, state) {
 }
 
 export function initLayoutMode(dom) {
-    const STORAGE_KEY = "solara_layout_mode";
-    const toggleBtn = dom?.layoutToggleBtn || document.getElementById("layoutToggleBtn");
-    
-    let currentMode = localStorage.getItem(STORAGE_KEY);
-    if (!currentMode) {
-        currentMode = "compact";
-    }
-
-    const applyLayoutMode = (mode) => {
-        const isCompact = mode === "compact";
-        document.body.classList.toggle("layout-compact", isCompact);
-        
-        if (toggleBtn) {
-            toggleBtn.setAttribute("aria-label", isCompact ? "展开为全景沉浸模式" : "收拢为大留白小播放器");
-            toggleBtn.setAttribute("title", isCompact ? "展开为全景沉浸模式（双击Logo打开设置）" : "收拢为大留白小播放器（双击Logo打开设置）");
-        }
-        localStorage.setItem(STORAGE_KEY, mode);
-
-        // 布局模式切换时立即与分段重新测量指示器，并在过渡动画（100ms, 300ms, 650ms）结束阶段重新校准
-        if (typeof updateAllTabsIndicators === "function") {
-            updateAllTabsIndicators();
-            setTimeout(updateAllTabsIndicators, 100);
-            setTimeout(updateAllTabsIndicators, 300);
-            setTimeout(updateAllTabsIndicators, 650);
-        }
-    };
-
-    applyLayoutMode(currentMode);
-
-    // 监听舞台主容器尺寸过渡结束事件，确保在长缓动完成瞬间 100% 精确对齐
-    const stageContainer = document.querySelector(".container");
-    if (stageContainer && !stageContainer.__tabsTransitionBound) {
-        stageContainer.__tabsTransitionBound = true;
-        stageContainer.addEventListener("transitionend", (e) => {
-            if (e.target === stageContainer && (e.propertyName === "width" || e.propertyName === "height" || e.propertyName === "grid-template-columns")) {
-                if (typeof updateAllTabsIndicators === "function") {
-                    updateAllTabsIndicators();
-                }
-            }
-        });
-    }
-
-    if (toggleBtn && !toggleBtn.__layoutBound) {
-        toggleBtn.__layoutBound = true;
-        toggleBtn.addEventListener("click", () => {
-            const isCurrentlyCompact = document.body.classList.contains("layout-compact");
-            const newMode = isCurrentlyCompact ? "expanded" : "compact";
-            applyLayoutMode(newMode);
-        });
-    }
-
+    // 「大留白小播放器（紧凑视图）」已移除，桌面外壳统一自适应窗口尺寸；此处仅保留设置入口
     const brand = dom?.brandWrap || document.querySelector(".header-brand-wrap");
     if (brand && !brand.__dblBound) {
         brand.__dblBound = true;

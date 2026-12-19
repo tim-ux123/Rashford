@@ -18,6 +18,33 @@ export const playModeTexts = {
 const audioUrlMemoryCache = new Map();
 const AUDIO_URL_CACHE_TTL = 15 * 60 * 1000;
 
+/* 切歌淡入淡出：旧音频快速渐弱再换源，起播后渐强，消除硬切爆音感 */
+function fadeVolume(audio, from, to, ms) {
+    const start = performance.now();
+    const step = () => {
+        const k = Math.min(1, (performance.now() - start) / ms);
+        audio.volume = Math.max(0, Math.min(1, from + (to - from) * k));
+        if (k < 1) requestAnimationFrame(step);
+    };
+    step();
+}
+
+function applySwitchFade(audio, state) {
+    const target = Math.max(0, Math.min(1, Number.isFinite(state.playerVolume) ? state.playerVolume : audio.volume));
+    if (!audio.paused && audio.volume > 0.03) {
+        fadeVolume(audio, audio.volume, 0, 170);
+    } else {
+        audio.volume = 0;
+    }
+    audio.addEventListener("playing", () => {
+        fadeVolume(audio, 0, target, 380);
+    }, { once: true });
+    // 兜底：3 秒内没等到 playing（如自动播放被拦）也不要让音量停在 0
+    setTimeout(() => {
+        if (audio.volume < 0.02 && !audio.paused) audio.volume = target;
+    }, 3000);
+}
+
 // 跨源兜底：当前音源解析不出直链时（如网易云 VIP、bilibili 的 BV 号），按歌名+歌手在其他音源找同名可播歌曲
 const FALLBACK_SOURCES = ["bilibili", "kuwo", "netease"];
 
@@ -48,6 +75,49 @@ async function findPlayableFallback(song, quality = "320") {
         } catch { /* 该源失败，继续下一个 */ }
     }
     return null;
+}
+
+/* 播放中失败恢复：音频元素运行时报错（断链 / 403 / 解码失败）时自动跨源换歌续播，全源失败则跳到下一首 */
+const recoveryAttempts = new Map();
+let recoveryInFlight = false;
+
+export function initPlaybackRecovery(state, dom, getCallbacks) {
+    const audio = dom.audioPlayer;
+    if (!audio || audio.__rfRecoveryBound) return;
+    audio.__rfRecoveryBound = true;
+    audio.addEventListener("error", async () => {
+        const song = state.currentSong;
+        if (!song || !song.name || recoveryInFlight) return;
+        if (!audio.getAttribute("src")) return;
+        if (audio.error && audio.error.code === 1) return; // MEDIA_ERR_ABORTED：主动换 src 的正常中止
+        const key = `${song.source || "netease"}_${song.id || song.name}`;
+        const last = recoveryAttempts.get(key) || 0;
+        if (Date.now() - last < 300000) return; // 同一首歌 5 分钟内只自救一次，防止死循环
+        recoveryAttempts.set(key, Date.now());
+        recoveryInFlight = true;
+        try {
+            showNotification(`⚠️ 《${song.name}》播放中断，正在自动换源…`, "info", dom);
+            const fallback = await findPlayableFallback(song, state.playbackQuality || "320");
+            const callbacks = typeof getCallbacks === "function" ? getCallbacks() : {};
+            if (fallback) {
+                const next = Object.assign({}, song, {
+                    id: String(fallback.song.id),
+                    url_id: fallback.song.url_id || fallback.song.id,
+                    source: fallback.song.source || "netease",
+                });
+                state.currentSong = next;
+                await playSong(next, { autoplay: true }, state, dom, callbacks);
+                showNotification(`💡 已换到 ${next.source} 源继续播放《${next.name}》`, "success", dom);
+            } else if (typeof window.playNext === "function") {
+                showNotification("这首歌所有音源都播放失败，已自动跳过", "error", dom);
+                window.playNext();
+            } else {
+                showNotification("这首歌所有音源都播放失败", "error", dom);
+            }
+        } catch (_) { /* 自救失败不再重试，等用户操作 */ } finally {
+            recoveryInFlight = false;
+        }
+    });
 }
 
 export const APPLE_SVG_ICONS = {
@@ -228,18 +298,36 @@ export function updateVolumeSliderBackground(dom, volume = dom.audioPlayer?.volu
 export function updateVolumeIcon(dom, volume) {
     if (!dom.volumeIcon) return;
     const clamped = Math.min(Math.max(Number.isFinite(volume) ? volume : 0, 0), 1);
-    
-    // 如果是 SVG 图标（Apple 矢量图标），动态更新内部矢量路径
+    const isMuted = clamped === 0;
+
+    // 静音状态同步到图标按钮与滑条，方便样式联动
+    const iconWrap = dom.volumeIconWrap || (dom.volumeIcon.closest ? dom.volumeIcon.closest(".volume-icon-wrap") : null);
+    if (iconWrap) iconWrap.classList.toggle("is-muted", isMuted);
+    const container = dom.volumeContainer || (dom.volumeSlider && dom.volumeSlider.closest ? dom.volumeSlider.closest(".volume-container") : null);
+    if (container) container.classList.toggle("is-muted", isMuted);
+    if (dom.volumeSlider) {
+        dom.volumeSlider.classList.toggle("is-muted", isMuted);
+        dom.volumeSlider.setAttribute("aria-valuetext", isMuted ? "静音" : `${Math.round(clamped * 100)}%`);
+    }
+
+    // 如果是 SVG 图标（Apple 矢量图标），动态更新内部矢量路径（四档：静音 / 低 / 中 / 高）
     if (dom.volumeIcon.tagName && dom.volumeIcon.tagName.toLowerCase() === "svg") {
-        if (clamped === 0) {
+        const SPEAKER = '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/>';
+        const WAVE_LOW = '<path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>';
+        const WAVE_MID = '<path d="M17.3 6.7a7.5 7.5 0 0 1 0 10.6"/>';
+        const WAVE_HIGH = '<path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>';
+        if (isMuted) {
             // 静音状态 (扬声器 + 叉号)
-            dom.volumeIcon.innerHTML = '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/>';
-        } else if (clamped < 0.4) {
+            dom.volumeIcon.innerHTML = `${SPEAKER}<line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/>`;
+        } else if (clamped < 0.34) {
             // 低音量状态 (扬声器 + 单波纹)
-            dom.volumeIcon.innerHTML = '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>';
+            dom.volumeIcon.innerHTML = SPEAKER + WAVE_LOW;
+        } else if (clamped < 0.67) {
+            // 中音量状态 (扬声器 + 双波纹内圈)
+            dom.volumeIcon.innerHTML = SPEAKER + WAVE_LOW + WAVE_MID;
         } else {
             // 高音量状态 (扬声器 + 双波纹)
-            dom.volumeIcon.innerHTML = '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>';
+            dom.volumeIcon.innerHTML = SPEAKER + WAVE_LOW + WAVE_HIGH;
         }
         return;
     }
@@ -360,6 +448,7 @@ export async function playSong(song, options = {}, state, dom, callbacks = {}, d
         const relayAudioUrl = `${relayBaseUrl}/stream?id=${encodeURIComponent(song.url_id || song.id)}&source=${encodeURIComponent(song.source || "netease")}&br=${encodeURIComponent(quality)}`;
 
         // 1. 首选直接走 /stream：relay 服务端解析直链 + 磁盘缓存，切歌无需前置任何 API 请求
+        applySwitchFade(dom.audioPlayer, state);
         dom.audioPlayer.src = relayAudioUrl;
         dom.audioPlayer.load();
         if (autoplay && !(startTime > 0)) {

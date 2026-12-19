@@ -779,13 +779,29 @@ async function neteaseFastFetch(query) {
   if (source === 'kuwo') return await kuwoFastFetch(types, p);
   if (source === 'bilibili') return await bilibiliFastFetch(types, p);
   if (source !== 'netease') return null;
-  if (!['lyric', 'url', 'pic', 'search', 'playlist'].includes(types)) return null;
+  if (!['lyric', 'url', 'pic', 'search', 'playlist', 'artist'].includes(types)) return null;
   const headers = {
     'User-Agent': UA,
     'Referer': 'https://music.163.com/',
     'Accept': 'application/json',
   };
   try {
+    if (types === 'artist') {
+      // 歌手搜索（type=100）：返回歌手名 + 歌手照片直链，供听歌统计头像使用
+      const name = p.get('name') || '';
+      if (!name) return null;
+      const r = await fetch(`https://music.163.com/api/cloudsearch/pc?s=${encodeURIComponent(name)}&type=100&offset=0&limit=5&total=true`, { headers, signal: AbortSignal.timeout(8000) })
+        .then((x) => (x && x.ok ? x.json() : null)).catch(() => null);
+      if (isNeteaseBlocked(r)) { markNeteaseBlocked(); return null; }
+      const artists = r && r.result && Array.isArray(r.result.artists) ? r.result.artists : [];
+      return JSON.stringify(artists
+        .map((a) => ({
+          id: String(a.id || ''),
+          name: a.name || '',
+          pic: a.picUrl ? String(a.picUrl).replace(/^http:/, 'https:') : (a.img1v1Url ? String(a.img1v1Url).replace(/^http:/, 'https:') : ''),
+        }))
+        .filter((a) => a.name));
+    }
     if (types === 'search') {
       if (Date.now() < neteaseCooldownUntil) return null; // 限流冷却中 → 直接走慢速中转
       const name = p.get('name') || '';
@@ -931,7 +947,8 @@ async function neteaseFastFetch(query) {
       if (isNeteaseBlocked(j)) { markNeteaseBlocked(); return null; }
       if (!j || typeof j !== 'object') return null;
       const lyric = (j.lrc && j.lrc.lyric) || '';
-      return JSON.stringify({ lyric });
+      const tlyric = (j.tlyric && j.tlyric.lyric) || '';
+      return JSON.stringify({ lyric, tlyric });
     }
     if (types === 'url') {
       const __t0 = Date.now();

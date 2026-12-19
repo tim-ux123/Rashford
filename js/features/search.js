@@ -6,6 +6,7 @@ import { API, normalizeSource, LAST_SEARCH_STATE_STORAGE_KEY, DOWNLOAD_ICON_SVG 
 import { safeSetLocalStorage, safeGetLocalStorage, cloneSearchResults, sanitizeStoredSearchState } from "../core/storage.js";
 import { getSongKey, sanitizeImportedSong } from "./playlist.js";
 import { ensureFavoriteSongsArray } from "./favorites.js";
+import { hydrateSongCover } from "./song-cover.js";
 import { showNotification } from "./settings.js";
 
 const SEARCH_BUTTON_HTML = '<svg class="apple-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg><span>搜索</span>';
@@ -623,7 +624,7 @@ export function createSearchResultItem(song, index, state, dom, callbacks = {}) 
         toggleSearchResultSelection(index, state, dom);
     });
 
-    // 专辑封面缩略图（有直链用图片，无直链显示音符占位）
+    // 专辑封面缩略图（有直链用图片；无直链先显示音符占位，再异步跨源补图，如酷我/JOOX 结果经网易云反查封面）
     const cover = document.createElement("div");
     cover.className = "search-result-cover";
     const rawPic = typeof song.pic === "string" ? song.pic.trim() : "";
@@ -640,10 +641,12 @@ export function createSearchResultItem(song, index, state, dom, callbacks = {}) 
         img.addEventListener("error", () => {
             img.remove();
             cover.innerHTML = '<i class="fas fa-music"></i>';
+            hydrateSongCover(cover, song);
         }, { once: true });
         cover.appendChild(img);
     } else {
         cover.innerHTML = '<i class="fas fa-music"></i>';
+        hydrateSongCover(cover, song);
     }
 
     const keyword = state.searchKeyword || "";
