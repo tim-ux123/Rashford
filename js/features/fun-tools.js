@@ -75,41 +75,59 @@ function ensureStyle() {
         .ft-rank-sub { color: var(--row-sub-text, #999); font-size: .72rem; margin-left: 6px; }
 
         /* 猜歌挑战 */
-        .ft-guess-top { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: .78rem; font-weight: 700; }
-        .ft-guess-score { color: var(--primary-color); }
-        .ft-guess-streak { color: #e8a33d; }
-        .ft-guess-best { margin-left: auto; color: var(--text-tertiary-color, #999); font-weight: 600; }
-        .ft-guess-stage { min-height: 44px; display: flex; align-items: center; justify-content: center; text-align: center; font-size: .86rem; color: var(--text-color); background: var(--row-pill-bg, rgba(128,128,128,.08)); border-radius: 12px; padding: 8px 12px; margin-bottom: 12px; line-height: 1.5; }
-        .ft-guess-options { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 12px; }
-        .ft-guess-opt { border: 1px solid var(--apple-glass-border, rgba(128,128,128,.2)); border-radius: 11px; padding: 11px 12px; background: var(--row-pill-bg, rgba(128,128,128,.08)); color: var(--text-color, #fff); font-family: inherit; font-size: .82rem; font-weight: 600; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background .14s ease, border-color .14s ease, transform .12s ease; }
-        .ft-guess-opt:hover:not(:disabled) { border-color: var(--primary-color); transform: translateY(-1px); }
+        .ft-guess-top { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+        .tg-chip { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 4px 12px; font-size: .74rem; font-weight: 700; background: var(--row-pill-bg, rgba(128,128,128,.1)); border: 1px solid var(--apple-glass-border, rgba(128,128,128,.14)); }
+        .tg-chip i { font-size: .68rem; }
+        .tg-chip--score { color: var(--primary-color); }
+        .tg-chip--streak { color: #e8a33d; }
+        .tg-chip--streak i { color: #e8a33d; }
+        .tg-chip--mult { color: #fff; background: linear-gradient(135deg, #e8a33d, #d9603b); border-color: transparent; display: none; }
+        .tg-chip--mult.show { display: inline-flex; }
+        .tg-chip--best { margin-left: auto; color: var(--text-secondary-color, #999); font-weight: 600; }
+        .tg-dots { display: flex; gap: 5px; justify-content: center; margin-bottom: 12px; }
+        .tg-dot { width: 7px; height: 7px; border-radius: 50%; background: rgba(128,128,128,.28); transition: background .2s, box-shadow .2s; }
+        .tg-dot.is-ok { background: #31c27c; }
+        .tg-dot.is-bad { background: #dc5050; }
+        .tg-dot.is-cur { background: var(--primary-color); box-shadow: 0 0 0 3px rgba(128,128,128,.18); }
+        .ft-guess-stage { min-height: 56px; display: flex; align-items: center; justify-content: center; text-align: center; font-size: .86rem; color: var(--text-color); background: var(--row-pill-bg, rgba(128,128,128,.08)); border-radius: 14px; padding: 10px 14px; margin-bottom: 12px; line-height: 1.5; }
+        .tg-ring-wrap { position: relative; width: 38px; height: 38px; margin-right: 12px; flex-shrink: 0; }
+        .tg-ring { position: absolute; inset: 0; width: 38px; height: 38px; transform: rotate(-90deg); }
+        .tg-ring circle { fill: none; stroke-width: 4; }
+        .tg-ring-bg { stroke: rgba(128,128,128,.25); }
+        .tg-ring-fg { stroke: var(--primary-color); stroke-linecap: round; transition: stroke-dashoffset .1s linear, stroke .3s; }
+        .tg-ring-num { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: .78rem; font-weight: 800; color: var(--primary-color); }
+        .tg-warn .tg-ring-fg { stroke: #e0564f; }
+        .tg-warn .tg-ring-num { color: #e0564f; }
+        .tg-warn { animation: tgPulse .8s ease infinite; }
+        @keyframes tgPulse { 50% { background: rgba(224,86,79,.14); } }
+        .ft-guess-options { display: flex; flex-direction: column; gap: 9px; margin-bottom: 12px; }
+        .ft-guess-opt { display: flex; align-items: center; border: 1px solid var(--apple-glass-border, rgba(128,128,128,.2)); border-radius: 12px; padding: 11px 14px; background: var(--row-pill-bg, rgba(128,128,128,.08)); color: var(--text-color, #fff); font-family: inherit; font-size: .84rem; font-weight: 600; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background .14s ease, border-color .14s ease, transform .12s ease; animation: tgOptIn .26s ease backwards; }
+        @keyframes tgOptIn { from { opacity: 0; transform: translateY(8px); } }
+        .tg-opt-letter { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 7px; margin-right: 10px; flex-shrink: 0; font-size: .68rem; font-weight: 800; color: var(--primary-color); background: rgba(128,128,128,.14); }
+        .ft-guess-opt:hover:not(:disabled) { border-color: var(--primary-color); transform: translateX(3px); }
         .ft-guess-opt.is-right { background: rgba(49,194,124,.18); border-color: #31c27c; color: #31c27c; }
+        .ft-guess-opt.is-right .tg-opt-letter { color: #31c27c; background: rgba(49,194,124,.2); }
         .ft-guess-opt.is-bad { background: rgba(220,80,80,.15); border-color: #dc5050; color: #dc5050; }
         .ft-guess-opt:disabled { cursor: default; opacity: .92; }
         .ft-guess-actions { display: flex; justify-content: center; gap: 10px; }
         .ft-guess-intro { font-size: .8rem; color: var(--text-secondary-color, #999); text-align: center; margin-bottom: 12px; }
         .ft-guess-tiers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
-        .ft-guess-tier { display: flex; flex-direction: column; gap: 6px; padding: 14px 10px; border-radius: 14px; border: 1px solid var(--apple-glass-border, rgba(128,128,128,.2)); background: var(--row-pill-bg, rgba(128,128,128,.08)); color: var(--text-color, #fff); font-family: inherit; cursor: pointer; transition: transform .14s ease, border-color .16s ease; }
-        .ft-guess-tier:hover { border-color: var(--primary-color); transform: translateY(-2px); }
-        .ft-guess-tier-name { font-size: .9rem; font-weight: 800; }
+        .ft-guess-tier { display: flex; flex-direction: column; gap: 6px; padding: 14px 12px; border-radius: 14px; border: 1px solid var(--apple-glass-border, rgba(128,128,128,.2)); background: var(--row-pill-bg, rgba(128,128,128,.08)); color: var(--text-color, #fff); font-family: inherit; cursor: pointer; transition: transform .14s ease, border-color .16s ease, box-shadow .16s ease; border-top: 3px solid var(--tc, var(--primary-color)); }
+        .ft-guess-tier[data-tier="easy"] { --tc: #31c27c; }
+        .ft-guess-tier[data-tier="mid"] { --tc: #e8a33d; }
+        .ft-guess-tier[data-tier="hard"] { --tc: #e0564f; }
+        .ft-guess-tier:hover { border-color: var(--tc); transform: translateY(-3px); box-shadow: 0 10px 24px rgba(0,0,0,.22); }
+        .ft-guess-tier-name { font-size: .92rem; font-weight: 800; color: var(--tc); }
         .ft-guess-tier-desc { font-size: .66rem; color: var(--text-secondary-color, #999); line-height: 1.45; }
-        .ft-guess-tier-best { font-size: .66rem; color: var(--primary-color); font-weight: 700; }
-        .ft-guess-mult { color: #e8a33d; font-weight: 800; }
+        .ft-guess-tier-best { font-size: .66rem; color: var(--text-secondary-color, #999); font-weight: 700; }
         .ft-guess-board-h { font-size: .74rem; font-weight: 700; color: var(--text-secondary-color, #999); margin: 12px 0 6px; }
         .ft-guess-board { display: flex; flex-direction: column; gap: 4px; }
         .ft-guess-board-item { font-size: .74rem; color: var(--text-secondary-color, #aaa); }
         .ft-guess-board-item b { color: var(--primary-color); }
-        .tg-ring { width: 34px; height: 34px; margin-right: 10px; flex-shrink: 0; transform: rotate(-90deg); }
-        .tg-ring circle { fill: none; stroke-width: 4; }
-        .tg-ring-bg { stroke: rgba(128,128,128,.25); }
-        .tg-ring-fg { stroke: var(--primary-color); stroke-linecap: round; transition: stroke-dashoffset .1s linear, stroke .3s; }
-        .tg-warn .tg-ring-fg { stroke: #e0564f; }
-        .tg-warn { animation: tgPulse .8s ease infinite; }
-        @keyframes tgPulse { 50% { background: rgba(224,86,79,.14); } }
-        .ft-guess-final { text-align: center; padding: 14px 0 6px; }
-        .ft-guess-final-score { font-size: 2.6rem; font-weight: 900; color: var(--primary-color); line-height: 1.1; }
+        .ft-guess-final { text-align: center; padding: 16px 0 8px; }
+        .ft-guess-final-score { font-size: 3rem; font-weight: 900; background: linear-gradient(135deg, var(--primary-color), #e8a33d); -webkit-background-clip: text; background-clip: text; color: transparent; line-height: 1.1; }
         .ft-guess-final-sub { font-size: .8rem; color: var(--text-secondary-color, #999); margin-top: 6px; }
-        .ft-guess-newbest { display: inline-block; margin-top: 8px; font-size: .74rem; font-weight: 700; color: #e8a33d; border: 1px solid rgba(232,163,61,.4); border-radius: 999px; padding: 3px 12px; }
+        .ft-guess-newbest { display: inline-block; margin-top: 10px; font-size: .74rem; font-weight: 700; color: #e8a33d; border: 1px solid rgba(232,163,61,.4); border-radius: 999px; padding: 4px 14px; animation: tgPulse 1.2s ease infinite; }
 
         /* 听歌成就 */
         .ft-ach-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 10px; margin-top: 10px; }
@@ -1321,13 +1339,17 @@ export function openGuessGame({ state, dom, notify }) {
 
         body.innerHTML = `
             <div class="ft-guess-top">
-                <span class="ft-guess-score" id="tgScore">得分 0</span>
-                <span class="ft-guess-streak" id="tgStreak">连对 0</span>
-                <span class="ft-guess-mult" id="tgMult"></span>
-                <span class="ft-guess-best">${tier.name} · 最高 ${bests[tierKey] || 0}</span>
+                <span class="tg-chip tg-chip--score" id="tgScore"><i class="fas fa-star"></i> 0 分</span>
+                <span class="tg-chip tg-chip--streak" id="tgStreak"><i class="fas fa-fire"></i> 连对 0</span>
+                <span class="tg-chip tg-chip--mult" id="tgMult"></span>
+                <span class="tg-chip tg-chip--best">${tier.name} · 最高 ${bests[tierKey] || 0}</span>
             </div>
+            <div class="tg-dots" id="tgDots"></div>
             <div class="ft-guess-stage" id="tgStage">
-                <svg class="tg-ring" viewBox="0 0 44 44"><circle class="tg-ring-bg" cx="22" cy="22" r="19"/><circle class="tg-ring-fg" id="tgRing" cx="22" cy="22" r="19"/></svg>
+                <span class="tg-ring-wrap">
+                    <svg class="tg-ring" viewBox="0 0 44 44"><circle class="tg-ring-bg" cx="22" cy="22" r="19"/><circle class="tg-ring-fg" id="tgRing" cx="22" cy="22" r="19"/></svg>
+                    <b class="tg-ring-num" id="tgRingNum"></b>
+                </span>
                 <span id="tgStageText">准备中…</span>
             </div>
             <div class="ft-guess-options" id="tgOptions"></div>
@@ -1344,21 +1366,66 @@ export function openGuessGame({ state, dom, notify }) {
         const streakEl = mask.querySelector("#tgStreak");
         const multEl = mask.querySelector("#tgMult");
         const moreBtn = mask.querySelector("#tgMore");
+        const dotsEl = mask.querySelector("#tgDots");
+        const ringNum = mask.querySelector("#tgRingNum");
         const RING_C = 2 * Math.PI * 19;
         ring.style.strokeDasharray = String(RING_C);
+        const results = [];
+        const renderDots = () => {
+            dotsEl.innerHTML = Array.from({ length: GUESS_ROUNDS }, (_, i) => {
+                const r = results[i];
+                const cls = r === true ? " is-ok" : r === false ? " is-bad" : (i === round - 1 ? " is-cur" : "");
+                return `<i class="tg-dot${cls}"></i>`;
+            }).join("");
+        };
 
         const multOf = () => (streak >= 5 ? 2 : streak >= 3 ? 1.5 : 1);
+        let prePromise = null, preSong = null;
+        const songKey = (s) => String(s.id || s.url_id);
+
+        function pickStartAt(dur) {
+            if (tierKey === "easy") return dur > 40 ? 15 + Math.random() * Math.max(5, Math.min(dur - 55, 90)) : 2;
+            if (tierKey === "hard") return dur > 20 ? Math.max(dur - tier.clip - 4, dur * 0.65) : 2;
+            return 2;
+        }
+
+        // 预热带宽：答当前题时就把下一首取链+缓冲好，切题零等待
+        function startPreload() {
+            let candidates = pool.filter((s) => !used.has(songKey(s)) && s !== preSong);
+            if (!candidates.length) candidates = pool.filter((s) => s !== preSong);
+            const song = candidates[Math.floor(Math.random() * candidates.length)];
+            if (!song) return;
+            preSong = song;
+            prePromise = (async () => {
+                const data = await Promise.race([
+                    API.fetchJson(API.getSongUrl(song, "128")),
+                    new Promise((_, rej) => setTimeout(() => rej(new Error("fetch timeout")), 8000))
+                ]);
+                if (!data || !data.url) return null;
+                const a = new Audio();
+                a.preload = "auto";
+                a.volume = 0.85;
+                a.src = data.url;
+                const startAt = pickStartAt(Number(song.duration) || 0);
+                a.addEventListener("loadedmetadata", () => {
+                    try { a.currentTime = Math.min(startAt, Math.max(0, (a.duration || startAt + tier.clip + 2) - tier.clip - 1)); } catch (_) {}
+                });
+                return { song, audio: a };
+            })().catch(() => null);
+        }
 
         function startCountdown(ms) {
             clearInterval(tickTimer);
             const deadline = Date.now() + ms;
             let warned = false;
             ring.style.strokeDashoffset = "0";
+            ringNum.textContent = String(Math.ceil(ms / 1000));
             stage.classList.remove("tg-warn");
             tickTimer = setInterval(() => {
                 if (closed || answered) { clearInterval(tickTimer); return; }
                 const remain = deadline - Date.now();
                 ring.style.strokeDashoffset = String(RING_C * (1 - Math.max(0, remain / ms)));
+                ringNum.textContent = String(Math.max(0, Math.ceil(remain / 1000)));
                 if (remain <= 3000 && !warned) { warned = true; stage.classList.add("tg-warn"); }
                 if (remain <= 0) { clearInterval(tickTimer); finishRound(false, true); }
             }, 100);
@@ -1368,6 +1435,7 @@ export function openGuessGame({ state, dom, notify }) {
             answered = true;
             clearInterval(tickTimer); clearTimeout(fallbackTimer);
             stage.classList.remove("tg-warn");
+            ringNum.textContent = "";
             guessFadeStop();
             optionsEl.querySelectorAll(".ft-guess-opt").forEach((b) => {
                 b.disabled = true;
@@ -1378,20 +1446,24 @@ export function openGuessGame({ state, dom, notify }) {
                 const mult = multOf();
                 const gain = Math.round(tier.gain * mult * (extraUsed ? 0.5 : 1));
                 score += gain; streak += 1; maxStreak = Math.max(maxStreak, streak); correct += 1;
-                multEl.textContent = mult > 1 ? `×${mult}` : "";
+                multEl.textContent = mult > 1 ? `连击 ×${mult}` : "";
+                multEl.classList.toggle("show", mult > 1);
                 stageText.innerHTML = `✅ 答对 +${gain}${extraUsed ? "（加时减半）" : ""}！<b>${esc(current.name)}</b> — ${esc(guessArtist(current))}`;
             } else {
                 streak = 0;
                 multEl.textContent = "";
+                multEl.classList.remove("show");
                 stageText.innerHTML = `${timeout ? "⏰ 时间到" : "⏭ 跳过"}，答案是 <b>${esc(current.name)}</b> — ${esc(guessArtist(current))}`;
             }
-            scoreEl.textContent = `得分 ${score}`;
-            streakEl.textContent = `连对 ${streak}`;
+            results.push(ok);
+            renderDots();
+            scoreEl.innerHTML = `<i class="fas fa-star"></i> ${score} 分`;
+            streakEl.innerHTML = `<i class="fas fa-fire"></i> 连对 ${streak}`;
             extraUsed = false;
             nextTimer = setTimeout(() => {
                 if (closed) return;
                 if (round >= GUESS_ROUNDS) endGame(); else nextRound();
-            }, 1700);
+            }, 1200);
         }
 
         async function nextRound() {
@@ -1401,53 +1473,73 @@ export function openGuessGame({ state, dom, notify }) {
             moreBtn.disabled = tierKey === "hard";
             moreBtn.innerHTML = '<i class="fas fa-forward"></i> 再听 5 秒';
             optionsEl.innerHTML = "";
-            stageText.textContent = `第 ${round}/${GUESS_ROUNDS} 题 · 正在取歌…`;
-            let candidates = pool.filter((s) => !used.has(String(s.id || s.url_id)));
-            if (!candidates.length) { used.clear(); candidates = pool; }
-            current = candidates[Math.floor(Math.random() * candidates.length)];
-            used.add(String(current.id || current.url_id));
-            let data = null;
-            try {
-                // 8 秒硬超时：relay 挂起时不再无限“正在取歌”
-                data = await Promise.race([
-                    API.fetchJson(API.getSongUrl(current, "128")),
-                    new Promise((_, rej) => setTimeout(() => rej(new Error("fetch timeout")), 8000))
-                ]);
-            } catch (_) {}
-            if (!data || !data.url) {
-                failStreak += 1;
-                if (failStreak >= 3) {
-                    stageText.innerHTML = "⚠️ 连续 3 首取歌失败（音源波动），先结算本局成绩";
-                    nextTimer = setTimeout(() => { if (!closed) endGame(); }, 1400);
+            stageText.textContent = `第 ${round}/${GUESS_ROUNDS} 题 · 准备中…`;
+            renderDots();
+
+            // 优先消费预热结果；未就绪则同步取歌兜底
+            let item = null;
+            if (prePromise) {
+                item = await prePromise;
+                prePromise = null;
+                if (item && item.song !== preSong) item = null;
+                preSong = null;
+            }
+            if (item) {
+                failStreak = 0;
+                current = item.song;
+                used.add(songKey(current));
+                guessStopAudio();
+                guessAudio = item.audio;
+            } else {
+                let candidates = pool.filter((s) => !used.has(songKey(s)));
+                if (!candidates.length) { used.clear(); candidates = pool; }
+                current = candidates[Math.floor(Math.random() * candidates.length)];
+                used.add(songKey(current));
+                let data = null;
+                try {
+                    data = await Promise.race([
+                        API.fetchJson(API.getSongUrl(current, "128")),
+                        new Promise((_, rej) => setTimeout(() => rej(new Error("fetch timeout")), 8000))
+                    ]);
+                } catch (_) {}
+                if (!data || !data.url) {
+                    failStreak += 1;
+                    if (failStreak >= 3) {
+                        stageText.innerHTML = "⚠️ 连续 3 首取歌失败（音源波动），先结算本局成绩";
+                        nextTimer = setTimeout(() => { if (!closed) endGame(); }, 1400);
+                        return;
+                    }
+                    stageText.textContent = `取歌失败，换一首重试…(${failStreak}/3)`;
+                    round -= 1;
+                    nextTimer = setTimeout(() => { if (!closed) nextRound(); }, 400);
                     return;
                 }
-                stageText.textContent = `取歌失败，换一首重试…(${failStreak}/3)`;
-                round -= 1;
-                nextTimer = setTimeout(() => { if (!closed) nextRound(); }, 400);
-                return;
+                failStreak = 0;
+                guessStopAudio();
+                guessAudio = new Audio(data.url);
+                guessAudio.preload = "auto";
+                guessAudio.volume = 0.85;
+                const startAt = pickStartAt(Number(current.duration) || 0);
+                guessAudio.addEventListener("loadedmetadata", () => {
+                    try { guessAudio.currentTime = Math.min(startAt, Math.max(0, (guessAudio.duration || startAt + tier.clip + 2) - tier.clip - 1)); } catch (_) {}
+                });
             }
-            failStreak = 0;
             if (answered || closed || myGen !== gen) return;   // 取歌期间被跳过/关闭/已被新轮取代
-            guessStopAudio();
-            guessAudio = new Audio(data.url);
-            guessAudio.preload = "auto";
-            guessAudio.volume = 0.85;
-            const dur = Number(current.duration) || 0;
-            let startAt = 2;
-            if (tierKey === "easy") startAt = dur > 40 ? 15 + Math.random() * Math.max(5, Math.min(dur - 55, 90)) : 2;
-            else if (tierKey === "hard") startAt = dur > 20 ? Math.max(dur - tier.clip - 4, dur * 0.65) : 2;
+
+            const a = guessAudio;
             const clipSec = tier.clip;
             let timed = false;
             const beginTimer = () => { if (timed || answered || closed) return; timed = true; startCountdown(clipSec * 1000); };
-            guessAudio.addEventListener("loadedmetadata", () => {
-                try { guessAudio.currentTime = Math.min(startAt, Math.max(0, (guessAudio.duration || startAt + clipSec + 2) - clipSec - 1)); } catch (_) {}
-            });
-            guessAudio.addEventListener("canplay", () => { if (guessAudio) guessAudio.play().then(beginTimer).catch(beginTimer); }, { once: true });
-            guessAudio.addEventListener("error", () => { if (!answered && !closed && myGen === gen) { round -= 1; nextRound(); } });
+            const playNow = () => { a.play().then(beginTimer).catch(beginTimer); };
+            a.addEventListener("error", () => { if (!answered && !closed && myGen === gen && a === guessAudio) { round -= 1; nextRound(); } });
+            if (a.readyState >= 3) playNow();
+            else a.addEventListener("canplay", playNow, { once: true });
+
             const decoys = pool.filter((s) => s.name !== current.name)
                 .sort(() => Math.random() - 0.5).slice(0, 3).map((s) => s.name);
             const opts = [...decoys, current.name].sort(() => Math.random() - 0.5);
-            optionsEl.innerHTML = opts.map((o) => `<button type="button" class="ft-guess-opt" data-name="${esc(o)}">${esc(o)}</button>`).join("");
+            const LETTERS = ["A", "B", "C", "D"];
+            optionsEl.innerHTML = opts.map((o, i) => `<button type="button" class="ft-guess-opt" data-name="${esc(o)}" style="animation-delay:${i * 60}ms"><span class="tg-opt-letter">${LETTERS[i]}</span>${esc(o)}</button>`).join("");
             optionsEl.querySelectorAll(".ft-guess-opt").forEach((btn) => {
                 btn.addEventListener("click", () => {
                     if (answered) return;
@@ -1456,7 +1548,8 @@ export function openGuessGame({ state, dom, notify }) {
                 });
             });
             stageText.textContent = `第 ${round}/${GUESS_ROUNDS} 题 · ${tier.name} · 听 ${clipSec} 秒猜歌名！`;
-            fallbackTimer = setTimeout(() => { if (myGen === gen) beginTimer(); }, 6000);  // 兜底：加载慢也照常计时
+            fallbackTimer = setTimeout(() => { if (myGen === gen) beginTimer(); }, 6000);
+            startPreload();   // 立刻预热下一首
         }
 
         moreBtn.addEventListener("click", () => {
@@ -1478,6 +1571,7 @@ export function openGuessGame({ state, dom, notify }) {
             }
             finishRound(false, false);
         });
+        startPreload();
         nextRound();
 
         function endGame() {
