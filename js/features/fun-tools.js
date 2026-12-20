@@ -1597,24 +1597,24 @@ export function openGuessGame({ state, dom, notify }) {
                 </div>`;
             body.querySelector("#tgAgain").addEventListener("click", () => startGame(tierKey));
             body.querySelector("#tgMode").addEventListener("click", showIntro);
-            body.querySelector("#tgPoster").addEventListener("click", () => openGuessPoster({ tier, score, correct, maxStreak }));
+            body.querySelector("#tgPoster").addEventListener("click", () => openGuessPoster({ tier, score, correct, maxStreak, isBest }));
         }
     }
 
     showIntro();
 }
 
-function openGuessPoster({ tier, score, correct, maxStreak }) {
+function openGuessPoster({ tier, score, correct, maxStreak, isBest }) {
     ensureStyle();
     ensureStyle2();
     const { mask } = createModal("ftGuessPosterModal", "🖼 猜歌战绩海报", `
         <div class="ft-poster-wrap">
-            <canvas id="tgPosterCanvas" width="800" height="1100"></canvas>
+            <canvas id="tgPosterCanvas" width="800" height="1200"></canvas>
             <div class="ft-actions"><button type="button" class="ft-btn ft-btn--primary" id="tgPosterSave" disabled><i class="fas fa-download"></i> 保存海报</button></div>
         </div>`);
     const canvas = mask.querySelector("#tgPosterCanvas");
     const saveBtn = mask.querySelector("#tgPosterSave");
-    drawGuessPoster(canvas, { tier, score, correct, maxStreak }).then(() => { saveBtn.disabled = false; });
+    drawGuessPoster(canvas, { tier, score, correct, maxStreak, isBest }).then(() => { saveBtn.disabled = false; });
     saveBtn.addEventListener("click", () => {
         try {
             const a = document.createElement("a");
@@ -1625,58 +1625,155 @@ function openGuessPoster({ tier, score, correct, maxStreak }) {
     });
 }
 
-async function drawGuessPoster(canvas, { tier, score, correct, maxStreak }) {
+async function drawGuessPoster(canvas, { tier, score, correct, maxStreak, isBest }) {
     const ctx = canvas.getContext("2d");
-    const W = 400, H = 550;
+    const W = 400, H = 600;
     ctx.setTransform(2, 0, 0, 2, 0, 0);
     const accent = accentColor();
     const FONT = '"PingFang SC","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif';
+    const tierColor = tier === GUESS_TIERS.easy ? "#31c27c" : tier === GUESS_TIERS.mid ? "#e8a33d" : "#e0564f";
+
+    // 背景：深空渐变 + 双色氛围光
     const bg = ctx.createLinearGradient(0, 0, W, H);
-    bg.addColorStop(0, "#1d2433");
-    bg.addColorStop(1, "#0d1119");
+    bg.addColorStop(0, "#161d31");
+    bg.addColorStop(.55, "#0d1220");
+    bg.addColorStop(1, "#090c15");
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
-    const glow = ctx.createRadialGradient(W * 0.85, 30, 10, W * 0.85, 30, 320);
-    glow.addColorStop(0, hexA(accent, 0.5));
-    glow.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = glow;
+    const glowA = ctx.createRadialGradient(W - 50, 40, 10, W - 50, 40, 280);
+    glowA.addColorStop(0, hexA(accent, .4));
+    glowA.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = glowA;
+    ctx.fillRect(0, 0, W, H);
+    const glowB = ctx.createRadialGradient(30, H - 40, 10, 30, H - 40, 240);
+    glowB.addColorStop(0, hexA(tierColor, .22));
+    glowB.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = glowB;
     ctx.fillRect(0, 0, W, H);
 
-    ctx.fillStyle = "rgba(255,255,255,.55)";
-    ctx.font = `600 12px ${FONT}`;
-    ctx.fillText("R A S H F O R D · 猜歌挑战", 32, 56);
-    ctx.fillStyle = "#ffffff";
-    ctx.font = `800 64px ${FONT}`;
-    ctx.fillText(String(score), 32, 148);
-    ctx.fillStyle = accent;
-    ctx.font = `700 20px ${FONT}`;
-    ctx.fillText("分", 44 + String(score).length * 36, 148);
-    ctx.fillStyle = "rgba(255,255,255,.7)";
-    ctx.font = `400 15px ${FONT}`;
-    ctx.fillText(`${tier.name}难度 · 共 ${GUESS_ROUNDS} 题 · ${dateKeyOf(new Date())}`, 32, 186);
+    // 头部：品牌 + 日期胶囊
+    ctx.fillStyle = "rgba(255,255,255,.5)";
+    ctx.font = `600 11px ${FONT}`;
+    ctx.fillText("R A S H F O R D", 32, 46);
+    const dateStr = dateKeyOf(new Date());
+    ctx.font = `500 10px ${FONT}`;
+    const dw = ctx.measureText(dateStr).width + 22;
+    ctx.fillStyle = "rgba(255,255,255,.08)";
+    roundRectPath(ctx, W - 32 - dw, 30, dw, 22, 11);
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,.6)";
+    ctx.fillText(dateStr, W - 32 - dw + 11, 45);
 
-    const cells = [["答对", `${correct} 题`], ["最大连对", `${maxStreak} 连`], ["难度", tier.name]];
-    cells.forEach(([label, val], i) => {
-        const x = 32 + i * 118;
-        ctx.fillStyle = "rgba(255,255,255,.07)";
-        roundRectPath(ctx, x, 224, 106, 78, 14);
+    // 标题 + 难度徽章
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `800 24px ${FONT}`;
+    ctx.fillText("🎯 猜歌挑战", 32, 96);
+    ctx.font = `700 11px ${FONT}`;
+    const tierTxt = `${tier.name}难度`;
+    const tw = ctx.measureText(tierTxt).width + 20;
+    ctx.strokeStyle = hexA(tierColor, .8);
+    ctx.lineWidth = 1.5;
+    roundRectPath(ctx, 32, 110, tw, 24, 12);
+    ctx.stroke();
+    ctx.fillStyle = tierColor;
+    ctx.fillText(tierTxt, 42, 126);
+
+    // 大分数（渐变字）
+    const sg = ctx.createLinearGradient(32, 0, 260, 0);
+    sg.addColorStop(0, accent);
+    sg.addColorStop(1, "#ffd76a");
+    ctx.fillStyle = sg;
+    ctx.font = `900 78px ${FONT}`;
+    ctx.fillText(String(score), 32, 218);
+    ctx.font = `700 22px ${FONT}`;
+    ctx.fillText("分", 46 + String(score).length * 44, 218);
+
+    // 正确率圆环
+    const cx = W - 84, cy = 196, r = 38;
+    ctx.lineCap = "round";
+    ctx.lineWidth = 9;
+    ctx.strokeStyle = "rgba(255,255,255,.09)";
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+    const pct = GUESS_ROUNDS ? correct / GUESS_ROUNDS : 0;
+    ctx.strokeStyle = accent;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `800 17px ${FONT}`;
+    const pctTxt = Math.round(pct * 100) + "%";
+    ctx.fillText(pctTxt, cx - ctx.measureText(pctTxt).width / 2, cy + 2);
+    ctx.fillStyle = "rgba(255,255,255,.5)";
+    ctx.font = `400 10px ${FONT}`;
+    ctx.fillText("正确率", cx - 15, cy + 22);
+
+    // 新纪录缎带
+    if (isBest && score > 0) {
+        ctx.font = `700 12px ${FONT}`;
+        const rb = "🎉 该难度新纪录";
+        const rw = ctx.measureText(rb).width + 26;
+        const rg = ctx.createLinearGradient(32, 0, 32 + rw, 0);
+        rg.addColorStop(0, "rgba(232,163,61,.92)");
+        rg.addColorStop(1, "rgba(217,96,59,.92)");
+        ctx.fillStyle = rg;
+        roundRectPath(ctx, 32, 240, rw, 28, 14);
         ctx.fill();
         ctx.fillStyle = "#ffffff";
-        ctx.font = `700 18px ${FONT}`;
-        ctx.fillText(val, x + 14, 262);
+        ctx.fillText(rb, 45, 259);
+    }
+
+    // 三张数据卡
+    const cells = [["⭐", "得分", `${score} 分`], ["🔥", "最大连对", `${maxStreak} 连`], ["🎯", "答对", `${correct}/${GUESS_ROUNDS}`]];
+    cells.forEach(([icon, label, val], i) => {
+        const x = 32 + i * 118;
+        ctx.fillStyle = "rgba(255,255,255,.06)";
+        roundRectPath(ctx, x, 300, 106, 92, 16);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,.07)";
+        ctx.lineWidth = 1;
+        roundRectPath(ctx, x, 300, 106, 92, 16);
+        ctx.stroke();
+        ctx.font = `400 18px ${FONT}`;
+        ctx.fillText(icon, x + 14, 332);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = `800 19px ${FONT}`;
+        ctx.fillText(val, x + 14, 364);
         ctx.fillStyle = "rgba(255,255,255,.5)";
-        ctx.font = `400 12px ${FONT}`;
-        ctx.fillText(label, x + 14, 288);
+        ctx.font = `400 11px ${FONT}`;
+        ctx.fillText(label, x + 14, 384);
     });
 
-    ctx.strokeStyle = hexA(accent, 0.35);
-    ctx.lineWidth = 2;
+    // 均衡器装饰（柱形由分数派生，同分同图）
+    const bars = 32, bw = (W - 64) / bars;
+    for (let i = 0; i < bars; i++) {
+        const seed = Math.abs(Math.sin(i * 12.9898 + score * 0.7 + correct)) * 43758.5453;
+        const h = 10 + (seed - Math.floor(seed)) * 66;
+        const g = ctx.createLinearGradient(0, 480 - h, 0, 480);
+        g.addColorStop(0, hexA(accent, .85));
+        g.addColorStop(1, hexA(accent, .05));
+        ctx.fillStyle = g;
+        roundRectPath(ctx, 32 + i * bw + 1.5, 480 - h, bw - 3, h, 2.5);
+        ctx.fill();
+    }
+
+    // 页脚
+    ctx.strokeStyle = "rgba(255,255,255,.08)";
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.arc(W - 70, H - 130, 46, 0, Math.PI * 2);
+    ctx.moveTo(32, 520);
+    ctx.lineTo(W - 32, 520);
     ctx.stroke();
-    ctx.fillStyle = "rgba(255,255,255,.4)";
-    ctx.font = `400 11px ${FONT}`;
-    ctx.fillText("Rashford · 个人音乐空间 · 仅供学习交流", 32, H - 30);
+    ctx.fillStyle = "rgba(255,255,255,.45)";
+    ctx.font = `500 11px ${FONT}`;
+    ctx.fillText("Rashford · 个人音乐空间", 32, 548);
+    ctx.fillStyle = "rgba(255,255,255,.28)";
+    ctx.font = `400 10px ${FONT}`;
+    ctx.fillText("仅供学习交流 · 请支持正版音乐", 32, 568);
+    ctx.fillStyle = hexA(accent, .8);
+    ctx.font = `500 22px ${FONT}`;
+    ctx.fillText("♪", W - 52, 556);
 }
 
 /* ─────────────────────────── 听歌成就 ─────────────────────────── */
