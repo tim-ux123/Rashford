@@ -2259,28 +2259,28 @@ async function drawAchPoster(canvas, { d, saved, doneList, xp, lv, accent }) {
     ctx.fillText(showcase.length ? "— 荣誉陈列 —" : "— 荣誉虚位以待，先去听歌吧 —", 32, 402);
     showcase.forEach((a, i) => {
         const x = 32 + (i % 5) * 68;
-        const y = 412 + Math.floor(i / 5) * 52;
+        const y = 402 + Math.floor(i / 5) * 46;
         ctx.fillStyle = hexA(ACH_RARITY[a.rar].color, .18);
-        roundRectPath(ctx, x, y, 44, 44, 12);
+        roundRectPath(ctx, x, y, 38, 38, 11);
         ctx.fill();
         ctx.strokeStyle = hexA(ACH_RARITY[a.rar].color, .55);
         ctx.lineWidth = 1;
-        roundRectPath(ctx, x, y, 44, 44, 12);
+        roundRectPath(ctx, x, y, 38, 38, 11);
         ctx.stroke();
-        ctx.font = `400 20px ${FONT}`;
-        ctx.fillText(a.icon, x + 12, y + 30);
+        ctx.font = `400 17px ${FONT}`;
+        ctx.fillText(a.icon, x + 10, y + 26);
     });
 
     // 均衡器装饰（柱形由经验值派生，同分同图）
     const bars = 32, bw = (W - 64) / bars;
     for (let i = 0; i < bars; i++) {
         const seed = Math.abs(Math.sin(i * 12.9898 + xp * 0.7 + doneList.length)) * 43758.5453;
-        const h = 8 + (seed - Math.floor(seed)) * 42;
-        const g = ctx.createLinearGradient(0, 530 - h, 0, 530);
+        const h = 8 + (seed - Math.floor(seed)) * 30;
+        const g = ctx.createLinearGradient(0, 536 - h, 0, 536);
         g.addColorStop(0, hexA(accent, .85));
         g.addColorStop(1, hexA(accent, .05));
         ctx.fillStyle = g;
-        roundRectPath(ctx, 32 + i * bw + 1.5, 530 - h, bw - 3, h, 2.5);
+        roundRectPath(ctx, 32 + i * bw + 1.5, 536 - h, bw - 3, h, 2.5);
         ctx.fill();
     }
 
