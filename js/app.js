@@ -65,7 +65,7 @@ import { initRadio } from "./features/radio.js";
 import { openListenStats, openListenHistory, openSceneRadio, toggleSpectrum, openDailyRec, openBlindBox, openHeartRadio, toggleSleepTimer, reloadSyncedStats, initFunTools, SCENES, openGuessGame, openAchievements } from "./features/fun-tools.js";
 import { openRadarExplorer } from "./features/radar.js?v=20261220e";
 import { initPrefetch } from "./features/prefetch.js";
-import { initHomeFeed } from "./features/home-feed.js?v=20261221a";
+import { initHomeFeed, migrateJaySongsToQQ } from "./features/home-feed.js?v=20261221d";
 import {
     updateQualityLabel,
     updateSourceLabel,
@@ -2704,6 +2704,24 @@ export async function bootstrap() {    validateStateConsistency(dom, { debugLog,
     renderPlaylist(state, dom, getPlaylistCallbacks());
     initFavoriteEnhancements(state, dom, getFavoriteCallbacks());
     renderFavorites(state, dom, getFavoriteCallbacks());
+
+    // 一次性清理（用户规则）：队列/收藏里残留的周杰伦非正版条目（酷我/网易云旧源、片段切片）
+    // 替换为 QQ 音乐正版；完成前不置标记，中断后下次进入会自动续跑
+    try {
+        if (localStorage.getItem("rfJayQqCleanup.v1") !== "done") {
+            migrateJaySongsToQQ(state).then(({ replaced, removed }) => {
+                if (!replaced && !removed) { localStorage.setItem("rfJayQqCleanup.v1", "done"); return; }
+                dedupePlaylistSongs(state);
+                savePlayerState();
+                saveFavoriteState();
+                renderPlaylist(state, dom, getPlaylistCallbacks());
+                renderFavorites(state, dom, getFavoriteCallbacks());
+                updateSidebarShell();
+                localStorage.setItem("rfJayQqCleanup.v1", "done");
+                console.info(`[Rashford] 周杰伦正版清理完成：替换 ${replaced} 首，剔除 ${removed} 首`);
+            }).catch(() => { /* 网络失败下次再跑 */ });
+        }
+    } catch (_) { /* ignore */ }
     updateFavoriteIcons(state, dom);
     updatePlayModeUI(state, dom);
     updateQualityLabel(state, dom);

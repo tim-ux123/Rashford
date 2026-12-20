@@ -194,7 +194,7 @@ function withCap(promise, ms, fallback) {
 }
 
 /* 本地 feed 缓存（stale-while-revalidate）：首帧用缓存秒出内容，后台拉新数据静默替换 */
-const FEED_CACHE_KEY = "rfFeedCache.v2";
+const FEED_CACHE_KEY = "rfFeedCache.v3";
 function readFeedCache() {
     try { return JSON.parse(localStorage.getItem(FEED_CACHE_KEY) || "null") || {}; } catch (_) { return {}; }
 }
@@ -204,7 +204,7 @@ function patchFeedCache(part) {
 
 /* ─── 周杰伦加权池：QQ音乐官方目录（酷我/JOOX 已按用户要求下架）──
    每天从曲池随机轮换选曲，封面缺失由 runFeedCover 反查兜底 */
-const JAY_CACHE_KEY = "rfFeedJayBoost.v8";
+const JAY_CACHE_KEY = "rfFeedJayBoost.v9";
 const JAY_LAST_KEY = "rfFeedJayLastPicks";
 const isJaySong = (s) => /周杰伦|周杰倫|jay\s*chou/i.test(String(Array.isArray(s && s.artist) ? s.artist.join(" ") : (s && (s.artist || s.artists)) || ""));
 const baseName = (v) => String(v || "").replace(/[（(【\[|].*$/, "").trim();
@@ -261,13 +261,13 @@ async function getJayChouBoost() {
             return pickPair(raw.netease, raw.tencent);
         }
     } catch (_) { /* 缓存损坏则重取 */ }
-    // QQ音乐官方目录（用户规则：酷我/JOOX 已下架，不再作为曲库来源）
-    const [ne, tx] = await Promise.all([
-        API.search("周杰伦", "netease", 50, 1).catch(() => []),
-        Promise.all([1, 2].map((pg) => API.search("周杰伦", "tencent", 30, pg).catch(() => []))).then((a) => a.flat()),
-    ]);
-    const valid = (list) => (Array.isArray(list) ? list : []).filter((s) => s && s.name && (s.id || s.url_id) && isJayOriginal(s));
-    const nePool = valid(ne).slice(0, 40);
+    // 用户规则：周杰伦只用 QQ 音乐正版曲库（网易云无版权，结果多为精选集/Live 等非正版版本），
+    // 酷我/JOOX 已下架；QQ 多取页数以扩大官方目录白名单覆盖
+    const tx = await Promise.all([1, 2, 3, 4, 5, 6].map((pg) => API.search("周杰伦", "tencent", 30, pg).catch(() => []))).then((a) => a.flat());
+    // 时长过滤：正版录音室曲目均 >90s，剔除片段/彩铃类短音频（如 21 秒的《花海》切片）
+    const valid = (list) => (Array.isArray(list) ? list : []).filter((s) => s && s.name && (s.id || s.url_id) && isJayOriginal(s)
+        && !(Number(s.duration) > 0 && Number(s.duration) < 90000));
+    const nePool = [];
     // QQ 目录歌名白名单过滤，剔除翻唱/AI 冒名条目
     const seenId = new Set();
     const txPool = valid(Array.isArray(tx) ? tx : []).filter((s) => {
@@ -318,6 +318,46 @@ async function buildJayChouPlaylist() {
     } catch (_) {
         return null;
     }
+}
+
+/* ─── 一次性清理（用户规则）：播放列表/收藏里的周杰伦非正版条目 → QQ 音乐正版 ───
+   非正版判定：source ≠ tencent（酷我/网易云残留），或未过原唱/官方目录白名单校验，
+   或时长 <90s 的片段切片（如 5 秒《夜曲》、21 秒《花海》）。
+   替换：按歌名搜 QQ 官方目录取正版、原位替换（保留收藏分组等自定义字段）；QQ 无正版则剔除。 */
+const isJayOfficialQQ = (s) => Boolean(s) && s.source === "tencent" && isJayOriginal(s) && isJayCatalog(s)
+    && !(Number(s.duration) > 0 && Number(s.duration) < 90000);
+
+export async function migrateJaySongsToQQ(state) {
+    let replaced = 0;
+    let removed = 0;
+    const hitCache = new Map();   // 同一歌名只查一次 QQ
+    for (const list of [state.playlistSongs, state.favoriteSongs]) {
+        if (!Array.isArray(list)) continue;
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s || !isJaySong(s) || isJayOfficialQQ(s)) continue;
+            const name = baseName(s.name || "");
+            const key = normName(name);
+            if (!key) continue;
+            if (!hitCache.has(key)) {
+                const tx = await API.search(name, "tencent", 10, 1).catch(() => []);
+                hitCache.set(key, (Array.isArray(tx) ? tx : []).find((t) => t && t.id
+                    && isJayOriginal(t) && isJayCatalog(t)
+                    && normName(baseName(t.name || "")) === key
+                    && !(Number(t.duration) > 0 && Number(t.duration) < 90000)) || null);
+            }
+            const official = hitCache.get(key);
+            if (official) {
+                list[i] = { ...official, folders: Array.isArray(s.folders) ? s.folders : official.folders };
+                replaced++;
+            } else {
+                list.splice(i, 1);
+                i--;
+                removed++;
+            }
+        }
+    }
+    return { replaced, removed };
 }
 
 /* ─── 每日推荐：纯按收藏/歌单/听歌习惯生成（用户规则：不再掺周杰伦加权）；缓存先行秒出 ─── */
@@ -752,10 +792,11 @@ async function openPlaylistDetail(kind, idx) {
             : meta.id === "__merged__"
                 ? { name: meta.name, cover: src.cover || "", playCount: 0, trackCount: src.trackCount, tracks: src.__tracks }
                 : meta.id === "__jay__"
-                    // 周杰伦伪歌单：有缓存直接用；从收藏弹窗打开时按当日曲池重建
-                    ? ((src && src.__full && Array.isArray(src.tracks) && src.tracks.length
-                        ? { name: src.name || "周杰伦 · 经典歌单", cover: src.cover || "", playCount: 0, trackCount: src.tracks.length, tracks: src.tracks }
-                        : await buildJayChouPlaylist()) || { name: "周杰伦 · 经典歌单", cover: "", playCount: 0, trackCount: 0, tracks: [] })
+                    // 用户规则：周杰伦歌单一律按当日 QQ 正版曲池重建，收藏里残留的旧缓存（可能含非正版）不再直出
+                    ? (await buildJayChouPlaylist().catch(() => null)
+                        || (src && src.__full && Array.isArray(src.tracks) && src.tracks.length
+                            ? { name: src.name || "周杰伦 · 经典歌单", cover: src.cover || "", playCount: 0, trackCount: src.tracks.length, tracks: src.tracks }
+                            : { name: "周杰伦 · 经典歌单", cover: "", playCount: 0, trackCount: 0, tracks: [] }))
                     : src && src.__full && Array.isArray(src.tracks) && src.tracks.length
                     // 官方池歌单：卡片加载时已整单缓存（≤200 首），弹层直接秒开
                     ? { name: src.name, cover: src.cover || "", playCount: src.playCount, trackCount: src.trackCount, tracks: src.tracks }

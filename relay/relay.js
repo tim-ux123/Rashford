@@ -389,33 +389,47 @@ function qqPic(albummid) { return `https://y.gtimg.cn/music/photo_new/T002R300x3
 
 /* QQ 匿名直链（musicu.fcg GetVkey）：免费曲可拿到完整 mp3；
    VIP 曲（如周杰伦）purl 为空或只有 30s 试听（T001 前缀），此时交给跨源兜底 */
+/* 用户配置：QQ 音乐 Cookie（环境变量 QQ_MUSIC_COOKIE 或 relay 目录下 qq-cookie.txt）。
+   有 VIP 账号时填入即可拿周杰伦等独占曲的官方原版直链（320k/FLAC），不再走跨源兜底 */
+const QQ_COOKIE = (() => {
+  try {
+    const f = path.join(__dirname, 'qq-cookie.txt');
+    const v = (process.env.QQ_MUSIC_COOKIE || (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '')).trim();
+    return v || '';
+  } catch { return ''; }
+})();
+
 async function tencentVkeyUrl(mid, kbps) {
   try {
+    const uin = (QQ_COOKIE.match(/uin=(\d+)/) || [])[1] || '0';
+    const wantLossless = kbps >= 999;
     const data = {
-      loginUin: '0',
+      loginUin: uin,
       comm: { ct: 24, cv: 0 },
       req_0: {
         module: 'music.vkey.GetVkey',
         method: 'UrlGetVkey',
         param: {
           guid: '3330050852',
-          fmt: 'mp3',
-          uin: '0',
+          fmt: wantLossless ? 'flac' : 'mp3',
+          uin,
           tipoff: 0,
           needCover: 1,
-          midlist: [{ fileMedium: kbps >= 320 ? 'M800' : 'M500', fileLarge: '', fileSize: '', fileTryout: '', mid, note: 0, player: 0 }],
+          midlist: [{ fileMedium: kbps >= 320 ? 'M800' : 'M500', fileLarge: wantLossless ? 'F000' : (kbps >= 320 ? 'M800' : ''), fileSize: '', fileTryout: '', mid, note: 0, player: 0 }],
         },
       },
     };
-    const r = await fetch(`https://u.y.qq.com/cgi-bin/musicu.fcg?format=json&data=${encodeURIComponent(JSON.stringify(data))}`, { headers: QQ_HEADERS, signal: AbortSignal.timeout(8000) });
+    const headers = QQ_COOKIE ? { ...QQ_HEADERS, Cookie: QQ_COOKIE } : QQ_HEADERS;
+    const r = await fetch(`https://u.y.qq.com/cgi-bin/musicu.fcg?format=json&data=${encodeURIComponent(JSON.stringify(data))}`, { headers, signal: AbortSignal.timeout(8000) });
     if (!r.ok) return null;
     const j = await r.json();
     const d = j && j.req_0 && j.req_0.data;
     const info = d && Array.isArray(d.midurlinfo) ? d.midurlinfo[0] : null;
     const purl = info && String(info.purl || '');
-    if (!purl || !/^(M500|M800)/.test(purl)) return null;
+    if (!purl || !/^(M500|M800|F000)/.test(purl)) return null;
     const sip = (Array.isArray(d.sip) && d.sip[0]) || 'https://dl.stream.qqmusic.qq.com/';
-    return { url: sip + purl, br: purl.startsWith('M800') ? 320000 : 128000, size: Number(info.fileSize) || 0 };
+    const br = purl.startsWith('F000') ? 999000 : purl.startsWith('M800') ? 320000 : 128000;
+    return { url: sip + purl, br, size: Number(info.fileSize) || 0 };
   } catch { return null; }
 }
 
@@ -719,7 +733,8 @@ async function bilibiliDirectAudioUrl(videoId, hintCid) {
     const urls = [best.baseUrl, best.base_url, ...(Array.isArray(best.backupUrl) ? best.backupUrl : [])].filter(Boolean);
     if (!urls.length) return null;
     console.log(`[relay] bili playurl ${Date.now() - __t}ms`);
-    return { url: urls[0], alt: urls.slice(1, 3), cid };
+    // bandwidth 即该音轨真实码率（bps）：30280≈192k AAC，随结果上报供前端显示真实音质
+    return { url: urls[0], alt: urls.slice(1, 3), cid, bw: Number(best.bandwidth) || 128000 };
   } catch { /* ignore */ }
   return null;
 }
@@ -746,7 +761,8 @@ async function bilibiliAudioResolve(name, artist, durationMs) {
     const nArtist = normText(artist);
     if (!nName) return null;
     // 无人声版本（伴奏/纯音乐等）直接淘汰——它们时长完全吻合，仅靠扣分挡不住
-    const HARD_BAD_RE = /伴奏|ktv|铃声|纯音乐|无人声|instrumental|钢琴|吉他|八音盒|教程|教学|指法|曲谱|0\.9x|加速|慢速|升调|降调/i;
+    // 用户规则：翻唱/再演绎渠道一律排除——"试听/录音棚"多为他人翻唱，"AI母带/修复版"非原版录音
+    const HARD_BAD_RE = /伴奏|ktv|铃声|纯音乐|无人声|instrumental|钢琴|吉他|八音盒|教程|教学|指法|曲谱|试听|录音棚|錄音棚|翻唱|cover|AI母带|ai母带|0\.9x|加速|慢速|升调|降调/i;
     const BAD_RE = /片段|翻唱|cover|dj|remix|现场|live|演唱会|鬼畜|混剪|串烧|合集|盘点|reaction/i;
     const scored = list
       .filter((v) => v && v.bvid)
@@ -780,7 +796,7 @@ async function bilibiliAudioResolve(name, artist, durationMs) {
       const direct = await bilibiliDirectAudioUrl(v.bvid);
       console.log(`[relay] bili ${v.bvid} 解析=${Date.now() - __tC}ms ok=${!!direct}`);
       if (direct) {
-        return { bvid: v.bvid, cid: direct.cid, name: stripTagsLoose(v.title), author: v.author || '', url: direct.url, alt: direct.alt };
+        return { bvid: v.bvid, cid: direct.cid, name: stripTagsLoose(v.title), author: v.author || '', url: direct.url, alt: direct.alt, bw: direct.bw };
       }
     }
   } catch { /* ignore */ }
@@ -883,7 +899,7 @@ async function fallbackAudioFromMeta(source, id, meta, preferKuwo = false) {
         return {
           url: direct.url,
           alt: direct.alt,
-          br: 128000,
+          br: direct.bw || 128000,
           fallback: { source: 'bilibili', id: remembered.bvid, name: remembered.name || meta.name, artist: remembered.author || meta.artist },
         };
       }
@@ -891,15 +907,10 @@ async function fallbackAudioFromMeta(source, id, meta, preferKuwo = false) {
       delete fallbackMap[mapKey];
       saveFallbackMapSoon();
     } else if (remembered.kind === 'kuwo' && remembered.rid) {
-      const url = await kuwoUrlByRid(remembered.rid);
-      if (url) {
-        console.log(`[relay] 跨源兜底(记忆) ${source}:${id} → kuwo:${remembered.rid}`);
-        return {
-          url,
-          br: 128000,
-          fallback: { source: 'kuwo', id: remembered.rid, name: remembered.name || meta.name, artist: remembered.artist || meta.artist },
-        };
-      }
+      // 用户规则：酷我已下架（匿名仅 128k 且有"周杰伦_"类冒名账号），旧记忆不再直连复用，
+      // 清除后走下方正常匹配（B 站高码率优先），酷我仅作 B 站失败时的最后保底
+      delete fallbackMap[mapKey];
+      saveFallbackMapSoon();
     }
   }
   // 1) B 站：大量原曲音源可直接取 DASH 音轨，不受网易云 VIP/版权下架影响
@@ -912,7 +923,7 @@ async function fallbackAudioFromMeta(source, id, meta, preferKuwo = false) {
     return {
       url: bili.url,
       alt: bili.alt,
-      br: 128000,
+      br: bili.bw || 128000,
       fallback: { source: 'bilibili', id: bili.bvid, name: bili.name, artist: bili.author },
     };
   };
@@ -928,11 +939,9 @@ async function fallbackAudioFromMeta(source, id, meta, preferKuwo = false) {
       fallback: { source: 'kuwo', id: hit.rid, name: hit.name, artist: hit.artist },
     };
   };
-  // preferKuwo（QQ 源）：先酷我锁原唱再 B 站，避免 B 站命中伴奏/翻唱；
-  // 腾讯独占曲（如周杰伦）酷我无原唱会自动落回 B 站官方音轨
-  if (preferKuwo) {
-    return (await kuwoTry()) || (await biliTry());
-  }
+  // 用户规则（音质优先）：一律 B 站官方音轨优先（30280 ≈ 192k AAC，高于酷我匿名 128k mp3），
+  // 酷我仅在 B 站全部候选失败时作最后保底，避免整曲播不出来
+  void preferKuwo;
   return (await biliTry()) || (await kuwoTry());
 }
 
