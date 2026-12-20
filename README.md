@@ -15,16 +15,6 @@
 - **播放体验**：切歌预热秒切、歌词翻译双行、全屏歌词、倍速、睡眠定时、频谱可视化、深浅主题、中英双语、PWA
 - **安全设计**：HMAC 签名代理防开放代理滥用，公网隧道场景不暴露平台账号 Cookie
 
-## 📸 界面速览（成就中心）
-
-| 成就中心总览 | 成就墙 | 隐藏彩蛋 |
-|---|---|---|
-| ![成就中心](docs/screenshots/02-ach-hero.png) | ![成就墙](docs/screenshots/03-ach-wall.png) | ![玩法彩蛋](docs/screenshots/04-ach-fun.png) |
-
-| 成就分享海报 | 移动端适配 |
-|---|---|
-| ![成就海报](docs/screenshots/05-ach-poster.png) | ![移动端](docs/screenshots/06-ach-mobile.png) |
-
 ## 🧭 项目结构
 
 ```
