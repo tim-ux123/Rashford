@@ -1223,7 +1223,7 @@ export function openGuessGame({ state, dom, notify }) {
     guessStopAudio();
     let best = 0;
     try { best = Number(localStorage.getItem(GUESS_KEY) || 0) || 0; } catch (_) {}
-    let score = 0, round = 0, streak = 0, answered = true, current = null, snippetTimer = 0;
+    let score = 0, round = 0, streak = 0, answered = true, current = null, snippetTimer = 0, roundTimer = 0, closed = false;
 
     const { mask, close } = createModal("ftGuessModal", "🎯 猜歌挑战", `
         <div class="ft-guess-top">
@@ -1236,7 +1236,7 @@ export function openGuessGame({ state, dom, notify }) {
         <div class="ft-guess-actions">
             <button type="button" class="ft-btn" id="tgMore"><i class="fas fa-forward"></i> 再听 10 秒</button>
             <button type="button" class="ft-btn" id="tgNext"><i class="fas fa-rotate"></i> 跳过这题</button>
-        </div>`, () => { clearTimeout(snippetTimer); guessStopAudio(); }, "ft-modal--wide");
+        </div>`, () => { closed = true; clearTimeout(snippetTimer); clearTimeout(roundTimer); guessStopAudio(); }, "ft-modal--wide");
 
     const stage = mask.querySelector("#tgStage");
     const optionsEl = mask.querySelector("#tgOptions");
@@ -1269,7 +1269,7 @@ export function openGuessGame({ state, dom, notify }) {
         }
         scoreEl.textContent = `得分 ${score}`;
         streakEl.textContent = `连对 ${streak}`;
-        setTimeout(nextRound, 1700);
+        setTimeout(() => { if (!closed) nextRound(); }, 1700);
     };
 
     const nextRound = async () => {
@@ -1283,7 +1283,7 @@ export function openGuessGame({ state, dom, notify }) {
         let data = null;
         try { data = await API.fetchJson(API.getSongUrl(current, "128")); } catch (_) {}
         if (!data || !data.url) { nextRound(); return; }
-        if (answered) return;   // 取歌期间被跳过/关闭
+        if (answered || closed) return;   // 取歌期间被跳过/关闭
         guessStopAudio();
         guessAudio = new Audio(data.url);
         guessAudio.preload = "auto";
@@ -1294,7 +1294,7 @@ export function openGuessGame({ state, dom, notify }) {
             try { guessAudio.currentTime = Math.min(startAt, Math.max(0, (guessAudio.duration || startAt + 14) - 12)); } catch (_) {}
         });
         guessAudio.addEventListener("canplay", () => { guessAudio && guessAudio.play().catch(() => {}); }, { once: true });
-        guessAudio.addEventListener("error", () => { if (!answered) nextRound(); });
+        guessAudio.addEventListener("error", () => { if (!answered && !closed) nextRound(); });
         const decoys = pool.filter((s) => s.name !== current.name)
             .sort(() => Math.random() - 0.5).slice(0, 3).map((s) => s.name);
         const opts = [...decoys, current.name].sort(() => Math.random() - 0.5);
