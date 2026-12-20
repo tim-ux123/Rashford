@@ -1315,7 +1315,7 @@ export function openGuessGame({ state, dom, notify }) {
     function startGame(tierKey) {
         const tier = GUESS_TIERS[tierKey];
         let score = 0, round = 0, streak = 0, maxStreak = 0, correct = 0;
-        let answered = true, current = null, extraUsed = false;
+        let answered = true, current = null, extraUsed = false, failStreak = 0, gen = 0;
         const used = new Set();
 
         body.innerHTML = `
@@ -1396,6 +1396,7 @@ export function openGuessGame({ state, dom, notify }) {
         async function nextRound() {
             round += 1;
             answered = false;
+            const myGen = ++gen;   // 轮次代号：旧请求回来后一律作废
             moreBtn.disabled = tierKey === "hard";
             moreBtn.innerHTML = '<i class="fas fa-forward"></i> 再听 5 秒';
             optionsEl.innerHTML = "";
@@ -1405,13 +1406,27 @@ export function openGuessGame({ state, dom, notify }) {
             current = candidates[Math.floor(Math.random() * candidates.length)];
             used.add(String(current.id || current.url_id));
             let data = null;
-            try { data = await API.fetchJson(API.getSongUrl(current, "128")); } catch (_) {}
+            try {
+                // 8 秒硬超时：relay 挂起时不再无限“正在取歌”
+                data = await Promise.race([
+                    API.fetchJson(API.getSongUrl(current, "128")),
+                    new Promise((_, rej) => setTimeout(() => rej(new Error("fetch timeout")), 8000))
+                ]);
+            } catch (_) {}
             if (!data || !data.url) {
+                failStreak += 1;
+                if (failStreak >= 3) {
+                    stageText.innerHTML = "⚠️ 连续 3 首取歌失败（音源波动），先结算本局成绩";
+                    nextTimer = setTimeout(() => { if (!closed) endGame(); }, 1400);
+                    return;
+                }
+                stageText.textContent = `取歌失败，换一首重试…(${failStreak}/3)`;
                 round -= 1;
                 nextTimer = setTimeout(() => { if (!closed) nextRound(); }, 400);
                 return;
             }
-            if (answered || closed) return;   // 取歌期间被跳过/关闭
+            failStreak = 0;
+            if (answered || closed || myGen !== gen) return;   // 取歌期间被跳过/关闭/已被新轮取代
             guessStopAudio();
             guessAudio = new Audio(data.url);
             guessAudio.preload = "auto";
@@ -1427,7 +1442,7 @@ export function openGuessGame({ state, dom, notify }) {
                 try { guessAudio.currentTime = Math.min(startAt, Math.max(0, (guessAudio.duration || startAt + clipSec + 2) - clipSec - 1)); } catch (_) {}
             });
             guessAudio.addEventListener("canplay", () => { if (guessAudio) guessAudio.play().then(beginTimer).catch(beginTimer); }, { once: true });
-            guessAudio.addEventListener("error", () => { if (!answered && !closed) { round -= 1; nextRound(); } });
+            guessAudio.addEventListener("error", () => { if (!answered && !closed && myGen === gen) { round -= 1; nextRound(); } });
             const decoys = pool.filter((s) => s.name !== current.name)
                 .sort(() => Math.random() - 0.5).slice(0, 3).map((s) => s.name);
             const opts = [...decoys, current.name].sort(() => Math.random() - 0.5);
@@ -1440,7 +1455,7 @@ export function openGuessGame({ state, dom, notify }) {
                 });
             });
             stageText.textContent = `第 ${round}/${GUESS_ROUNDS} 题 · ${tier.name} · 听 ${clipSec} 秒猜歌名！`;
-            fallbackTimer = setTimeout(beginTimer, 6000);  // 兜底：加载慢也照常计时
+            fallbackTimer = setTimeout(() => { if (myGen === gen) beginTimer(); }, 6000);  // 兜底：加载慢也照常计时
         }
 
         moreBtn.addEventListener("click", () => {
@@ -1451,7 +1466,16 @@ export function openGuessGame({ state, dom, notify }) {
             startCountdown(5000);
         });
         mask.querySelector("#tgNext").addEventListener("click", () => {
-            if (!answered) finishRound(false, false);
+            if (answered) return;
+            // 取歌在途/片段还没出来：静默换题，不剧透没播过的歌名
+            if (!optionsEl.children.length) {
+                answered = true;
+                clearTimeout(fallbackTimer);
+                round -= 1;
+                nextRound();
+                return;
+            }
+            finishRound(false, false);
         });
         nextRound();
 
