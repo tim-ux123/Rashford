@@ -241,37 +241,36 @@ export function buildPaletteFromAccent(accent, average, isMonochrome = false) {
     if (isMonochrome) {
         // 黑白/单色封面：纯净高级的冷石墨浅灰银白，彻底杜绝泛黄与大白墙刺眼感
         lightColors = ["#dde1e7", "#d3d8df", "#c6cdd6"];
-        darkColors  = ["#181a20", "#121418", "#0d0f12"];
+        darkColors  = ["#1e222b", "#161920", "#0f1116"];
     } else {
         const isRedFamily = (accent.h >= 335 || accent.h <= 24);
 
         if (isRedFamily) {
-            // 红色/暗红/洋红防变粉机制：
-            // 色彩学规律：红色在明度 L > 0.70 时物理表现即为“粉红 (Pink)”。
-            // 调和策略：明度牢牢锁定在柔和护眼的 0.65~0.71，色相微调向暖陶土（H: 15~22），呈现 Apple 标志性的温润陶土暖红，杜绝荧光芭比粉！
+            // 红色防粉红机制：色相微调向暖陶土红，高饱和但明度封顶，浓而不艳
             const warmH = (accent.h + 14) % 360;
-            const redS = paletteClamp(accent.s * 0.28 + 0.06, 0.16, 0.28);
+            const redS = paletteClamp(accent.s * 0.60 + 0.16, 0.34, 0.58);
             lightColors = [
-                paletteHslToHex({ h: warmH, s: redS, l: 0.70 }),
-                paletteHslToHex({ h: (warmH + 10) % 360, s: Math.max(0.12, redS - 0.03), l: 0.73 }),
-                paletteHslToHex({ h: warmH, s: Math.max(0.10, redS - 0.05), l: 0.76 }),
+                paletteHslToHex({ h: warmH, s: redS, l: 0.68 }),
+                paletteHslToHex({ h: (warmH + 10) % 360, s: Math.max(0.28, redS - 0.06), l: 0.72 }),
+                paletteHslToHex({ h: warmH, s: Math.max(0.24, redS - 0.10), l: 0.75 }),
             ];
         } else {
-            // 常规彩色封面（如海蓝、青绿、深琥珀）：适度降低浅色模式明度（0.72~0.79），消除发白过曝死光
-            const lightS = paletteClamp(accent.s * 0.26 + 0.06, 0.14, 0.30);
+            // 浅色模式：强氛围染色（饱和度 0.38~0.62），一眼看出随歌曲换色
+            const lightS = paletteClamp(accent.s * 0.66 + 0.18, 0.38, 0.62);
             lightColors = [
-                paletteHslToHex({ h: accent.h, s: lightS, l: paletteClamp(accent.l * 0.10 + 0.72, 0.72, 0.79) }),
-                paletteHslToHex({ h: (accent.h + 16) % 360, s: Math.max(0.11, lightS - 0.03), l: paletteClamp(accent.l * 0.08 + 0.75, 0.74, 0.81) }),
-                paletteHslToHex({ h: accent.h, s: Math.max(0.09, lightS - 0.05), l: paletteClamp(accent.l * 0.06 + 0.77, 0.76, 0.83) }),
+                paletteHslToHex({ h: accent.h, s: lightS, l: paletteClamp(accent.l * 0.10 + 0.68, 0.68, 0.74) }),
+                paletteHslToHex({ h: (accent.h + 22) % 360, s: Math.max(0.30, lightS - 0.07), l: paletteClamp(accent.l * 0.08 + 0.72, 0.71, 0.77) }),
+                paletteHslToHex({ h: (accent.h - 18 + 360) % 360, s: Math.max(0.26, lightS - 0.11), l: paletteClamp(accent.l * 0.06 + 0.75, 0.74, 0.80) }),
             ];
         }
 
-        // 暗色模式：午夜深邃光晕，严格抑制饱和度 (0.16~0.30)，彻底消除夜间刺眼荧光
-        const darkS = paletteClamp(accent.s * 0.34, 0.14, 0.28);
+        // 暗色模式：浓郁氛围染色——饱和度跟随封面主色 (0.38~0.68)，明度抬到深彩区间，
+        // 色相跨度加大，切歌时背景换色一眼可辨（与 server/routes/palette.js 保持一致）
+        const darkS = paletteClamp(accent.s * 0.90 + 0.14, 0.38, 0.68);
         darkColors = [
-            paletteHslToHex({ h: accent.h, s: darkS, l: paletteClamp(accent.l * 0.08 + 0.15, 0.13, 0.22) }),
-            paletteHslToHex({ h: (accent.h + 12) % 360, s: Math.max(0.10, darkS - 0.04), l: paletteClamp(accent.l * 0.06 + 0.12, 0.10, 0.18) }),
-            paletteHslToHex({ h: accent.h, s: Math.max(0.08, darkS - 0.06), l: paletteClamp(accent.l * 0.05 + 0.09, 0.08, 0.14) }),
+            paletteHslToHex({ h: accent.h, s: darkS, l: paletteClamp(accent.l * 0.14 + 0.27, 0.23, 0.36) }),
+            paletteHslToHex({ h: (accent.h + 20) % 360, s: Math.max(0.30, darkS - 0.08), l: paletteClamp(accent.l * 0.10 + 0.20, 0.17, 0.28) }),
+            paletteHslToHex({ h: (accent.h - 16 + 360) % 360, s: Math.max(0.24, darkS - 0.14), l: paletteClamp(accent.l * 0.08 + 0.13, 0.11, 0.20) }),
         ];
     }
 

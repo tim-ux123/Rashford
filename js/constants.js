@@ -20,9 +20,7 @@ export const EXPLORE_RADAR_GENRES = [
 
 export const SOURCE_OPTIONS = [
     { value: "netease", label: "网易云音乐" },
-    { value: "kuwo", label: "酷我音乐" },
     { value: "tencent", label: "QQ音乐" },
-    { value: "joox", label: "JOOX音乐" },
     { value: "bilibili", label: "哔哩哔哩" }
 ];
 
@@ -39,6 +37,70 @@ export const RADAR_PLAYLISTS = [
 export function normalizeSource(value) {
     const allowed = SOURCE_OPTIONS.map(option => option.value);
     return allowed.includes(value) ? value : SOURCE_OPTIONS[0].value;
+}
+
+// 歌名繁体→简体归一（用户规则）：精选歌曲标题高频繁体字映射表
+const T2S_PAIRS = "說:说 説:说 約:约 倫:伦 謊:谎 戀:恋 離:离 憶:忆 窓:窗 詩:诗 書:书 畫:画 網:网 紅:红 藍:蓝 綠:绿 黃:黄 黒:黑 雲:云 風:风 陽:阳 陰:阴 時:时 間:间 後:后 東:东 車:车 馬:马 鳥:鸟 魚:鱼 龍:龙 門:门 開:开 關:关 聽:听 見:见 話:话 語:语 愛:爱 夢:梦 記:记 頭:头 髮:发 臉:脸 淚:泪 聲:声 響:响 樂:乐 歡:欢 傷:伤 別:别 會:会 來:来 讓:让 給:给 對:对 錯:错 過:过 還:还 進:进 裏:里 邊:边 從:从 們:们 這:这 誰:谁 將:将 當:当 著:着 於:于 與:与 為:为 並:并 卻:却 尋:寻 飄:飘 蕩:荡 飛:飞 隱:隐 亂:乱 靜:静 遠:远 遲:迟 續:续 斷:断 祕:秘 鳳:凤 華:华 艷:艳 麗:丽 覺:觉 觀:观 觸:触 處:处 種:种 眾:众 獨:独 單:单 雙:双 類:类 樣:样 釋:释 曉:晓 塵:尘 牆:墙 戶:户 鏈:链 條:条 張:张 個:个 兒:儿 媽:妈 爺:爷 靈:灵 經:经 聖:圣 賢:贤 聰:聪 滅:灭 煙:烟 燒:烧 溫:温 涼:凉 凍:冻 結:结 構:构 場:场 橋:桥 機:机 戰:战 爭:争 寧:宁 鬧:闹 調:调 詞:词 學:学 問:问 題:题 應:应 該:该 實:实 際:际 顯:显 現:现 發:发 變:变 態:态 氣:气 質:质 數:数 據:据 連:连 係:系 傳:传 統:统 計:计 規:规 則:则 標:标 準:准 確:确 認:认 識:识 聞:闻 優:优 偉:伟 傑:杰 凱:凯 復:复 興:兴 榮:荣 運:运 難:难 簡:简 雜:杂 純:纯 潔:洁 淨:净 齊:齐 餘:余 額:额 應:应 歸:归 離:离 閉:闭 啓:启 開:开 鎖:锁 鑰:钥 鏡:镜 鐘:钟 錶:表 瓣:瓣 願:愿 意:意 義:义 情:情 恩:恩 仇:仇 恨:恨";
+const T2S = (() => {
+    const m = {};
+    for (const pair of T2S_PAIRS.split(" ")) {
+        const idx = pair.indexOf(":");
+        if (idx > 0) m[pair.slice(0, idx)] = pair.slice(idx + 1);
+    }
+    return m;
+})();
+export function toSimplified(text) {
+    const raw = String(text || "");
+    let out = "";
+    for (const ch of Array.from(raw)) out += T2S[ch] || ch;
+    return out;
+}
+
+// 歌手黑名单：冒名蹭榜账号（用户规则：推荐、歌单、收藏、统计中一律剔除，永久不再出现）
+// 此类账号常用花体 Unicode（NFKC 可还原）或西里尔同形字（需映射表），两层归一后再匹配
+export const BLOCKED_ARTIST_RE = /XMASwu|吴骜|吴驁/iu;
+const HOMOGLYPH_MAP = {
+    "А": "A", "В": "B", "С": "C", "Е": "E", "Н": "H", "І": "I", "Ј": "J", "К": "K",
+    "М": "M", "О": "O", "Р": "P", "Т": "T", "Х": "X", "У": "Y", "Ѕ": "S", "Ѵ": "V",
+    "а": "a", "е": "e", "і": "i", "ј": "j", "к": "k", "м": "m", "о": "o", "р": "p",
+    "с": "c", "т": "t", "х": "x", "у": "y", "ѕ": "s", "ӏ": "l", "ԁ": "d", "ԝ": "w",
+    "Ⲁ": "A", "Ⲃ": "B", "Ⲇ": "D", "Ⲉ": "E", "Ⲑ": "T", "Ⲕ": "K", "Ⲙ": "M", "Ⲛ": "N",
+    "Ⲟ": "O", "Ⲡ": "P", "Ⲣ": "R", "Ⲥ": "S", "Ⲭ": "X", "Ⲱ": "W",
+    "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M",
+    "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X", "Σ": "S",
+    "α": "a", "ε": "e", "η": "n", "ι": "i", "κ": "k", "μ": "m", "ν": "v", "ο": "o",
+    "ρ": "p", "ς": "s", "σ": "s", "τ": "t", "υ": "u", "ω": "w"
+};
+function flattenArtistName(name) {
+    let raw = String(name || "");
+    try { raw = raw.normalize("NFKC"); } catch (_) { /* ignore */ }
+    let out = "";
+    for (const ch of Array.from(raw)) out += HOMOGLYPH_MAP[ch] || ch;
+    return out.replace(/[^0-9A-Za-z\u4e00-\u9fff]/g, "").toLowerCase();
+}
+export function isBlockedArtistName(name) {
+    const raw = String(name || "");
+    if (BLOCKED_ARTIST_RE.test(raw)) return true;
+    try { if (BLOCKED_ARTIST_RE.test(raw.normalize("NFKC"))) return true; } catch (_) { /* ignore */ }
+    const flat = flattenArtistName(raw);
+    return flat.includes("xmaswu") || flat.includes("maswu") || flat.includes("吴骜") || flat.includes("吴驁");
+}
+export function isBlockedArtist(song) {
+    const t = Array.isArray(song && song.artist) ? song.artist.join(" ") : String((song && (song.artist || song.artists)) || "");
+    return isBlockedArtistName(t);
+}
+
+// 歌手名归并：各平台返回的繁体/异体写法统一成简体常用名（用户规则：永不显示"周杰倫"）
+const ARTIST_ALIASES = [
+    [/周杰倫|周杰孇/g, "周杰伦"],
+];
+export function normalizeArtistText(value) {
+    let out = String(value || "");
+    for (const [re, fixed] of ARTIST_ALIASES) out = out.replace(re, fixed);
+    return out;
+}
+export function normalizeArtistField(value) {
+    return Array.isArray(value) ? value.map(normalizeArtistText) : normalizeArtistText(value);
 }
 
 export const QUALITY_OPTIONS = [
@@ -76,7 +138,7 @@ export const STORAGE_KEYS_TO_SYNC = new Set([
     "rashfordArtistPics.v1",
 ]);
 
-export const PALETTE_STORAGE_KEY = "paletteCache.v3";
+export const PALETTE_STORAGE_KEY = "paletteCache.v5";
 export const LAST_SEARCH_STATE_STORAGE_KEY = "lastSearchState.v1";
 export const PLAYLIST_EXPORT_VERSION = 1;
 export const FAVORITE_EXPORT_VERSION = 1;
@@ -165,7 +227,7 @@ export const API = {
             return data.map(song => ({
                 id: song.id,
                 name: song.name,
-                artist: song.artist,
+                artist: normalizeArtistField(song.artist),
                 album: song.album,
                 pic_id: song.pic_id,
                 url_id: song.url_id,
@@ -226,7 +288,7 @@ export const API = {
                 return {
                     id: track.id,
                     name: track.name,
-                    artist: Array.isArray(track.ar) ? track.ar.map(artist => artist.name).join(" / ") : (track.ar?.name || "未知艺术家"),
+                    artist: normalizeArtistText(Array.isArray(track.ar) ? track.ar.map(artist => artist.name).join(" / ") : (track.ar?.name || "未知艺术家")),
                     album: track.al?.name || "",
                     source: "netease",
                     lyric_id: track.id,
@@ -263,7 +325,7 @@ export const API = {
             tracks: tracks.map(track => ({
                 id: track.id,
                 name: track.name,
-                artist: Array.isArray(track.ar) ? track.ar.map(a => a && a.name || "").filter(Boolean).join(" / ") : (track.artists || []).map(a => a && a.name || "").filter(Boolean).join(" / "),
+                artist: normalizeArtistText(Array.isArray(track.ar) ? track.ar.map(a => a && a.name || "").filter(Boolean).join(" / ") : (track.artists || []).map(a => a && a.name || "").filter(Boolean).join(" / ")),
                 album: (track.al && track.al.name) || (track.album && track.album.name) || "",
                 source: "netease",
                 lyric_id: track.id,

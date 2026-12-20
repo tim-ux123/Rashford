@@ -189,7 +189,7 @@ function analyzeImageColors(image) {
 function buildGradientStops(accent, isMonochrome = false) {
   if (isMonochrome) {
     const lc = ["#dde1e7", "#d3d8df", "#c6cdd6"];
-    const dc = ["#181a20", "#121418", "#0d0f12"];
+    const dc = ["#1e222b", "#161920", "#0f1116"];
     return {
       light: { colors: lc, gradient: `linear-gradient(140deg, ${lc[0]} 0%, ${lc[1]} 45%, ${lc[2]} 100%)` },
       dark:  { colors: dc, gradient: `linear-gradient(135deg, ${dc[0]} 0%, ${dc[1]} 55%, ${dc[2]} 100%)` },
@@ -200,30 +200,31 @@ function buildGradientStops(accent, isMonochrome = false) {
   let lc;
 
   if (isRedFamily) {
-    // 红色防粉红机制：明度锁定在 0.65~0.72，色相微调向暖陶土红，绝不生成粉红
+    // 红色防粉红机制：色相微调向暖陶土红，高饱和但明度封顶，浓而不艳
     const warmH = (accent.h + 14) % 360;
-    const redS = clamp(accent.s * 0.28 + 0.06, 0.16, 0.28);
+    const redS = clamp(accent.s * 0.60 + 0.16, 0.34, 0.58);
     lc = [
-      hslToHex({ h: warmH, s: redS, l: 0.70 }),
-      hslToHex({ h: (warmH + 10) % 360, s: Math.max(0.12, redS - 0.03), l: 0.73 }),
-      hslToHex({ h: warmH, s: Math.max(0.10, redS - 0.05), l: 0.76 }),
+      hslToHex({ h: warmH, s: redS, l: 0.68 }),
+      hslToHex({ h: (warmH + 10) % 360, s: Math.max(0.28, redS - 0.06), l: 0.72 }),
+      hslToHex({ h: warmH, s: Math.max(0.24, redS - 0.10), l: 0.75 }),
     ];
   } else {
-    // 常规彩色：浅色模式明度控制在 0.72~0.80 舒适区间，杜绝惨白死光
-    const lightS = clamp(accent.s * 0.26 + 0.06, 0.14, 0.30);
+    // 浅色模式：强氛围染色（饱和度 0.38~0.62），一眼看出随歌曲换色
+    const lightS = clamp(accent.s * 0.66 + 0.18, 0.38, 0.62);
     lc = [
-      hslToHex({ h: accent.h, s: lightS, l: clamp(accent.l * 0.10 + 0.72, 0.72, 0.79) }),
-      hslToHex({ h: (accent.h + 16) % 360, s: Math.max(0.11, lightS - 0.03), l: clamp(accent.l * 0.08 + 0.75, 0.74, 0.81) }),
-      hslToHex({ h: accent.h, s: Math.max(0.09, lightS - 0.05), l: clamp(accent.l * 0.06 + 0.77, 0.76, 0.83) }),
+      hslToHex({ h: accent.h, s: lightS, l: clamp(accent.l * 0.10 + 0.68, 0.68, 0.74) }),
+      hslToHex({ h: (accent.h + 22) % 360, s: Math.max(0.30, lightS - 0.07), l: clamp(accent.l * 0.08 + 0.72, 0.71, 0.77) }),
+      hslToHex({ h: (accent.h - 18 + 360) % 360, s: Math.max(0.26, lightS - 0.11), l: clamp(accent.l * 0.06 + 0.75, 0.74, 0.80) }),
     ];
   }
 
-  // 暗色模式：午夜深邃光晕，严格抑制饱和度上限 (0.14~0.28)，彻底消除夜间刺眼荧光
-  const darkS = clamp(accent.s * 0.34, 0.14, 0.28);
+  // 暗色模式：浓郁氛围染色——饱和度跟随封面主色 (0.38~0.68)，明度抬到深彩区间，
+  // 色相跨度加大，切歌时背景换色一眼可辨
+  const darkS = clamp(accent.s * 0.90 + 0.14, 0.38, 0.68);
   const dc = [
-    hslToHex({ h: accent.h, s: darkS, l: clamp(accent.l * 0.08 + 0.15, 0.13, 0.22) }),
-    hslToHex({ h: (accent.h + 12) % 360, s: Math.max(0.10, darkS - 0.04), l: clamp(accent.l * 0.06 + 0.12, 0.10, 0.18) }),
-    hslToHex({ h: accent.h, s: Math.max(0.08, darkS - 0.06), l: clamp(accent.l * 0.05 + 0.09, 0.08, 0.14) }),
+    hslToHex({ h: accent.h, s: darkS, l: clamp(accent.l * 0.14 + 0.27, 0.23, 0.36) }),
+    hslToHex({ h: (accent.h + 20) % 360, s: Math.max(0.30, darkS - 0.08), l: clamp(accent.l * 0.10 + 0.20, 0.17, 0.28) }),
+    hslToHex({ h: (accent.h - 16 + 360) % 360, s: Math.max(0.24, darkS - 0.14), l: clamp(accent.l * 0.08 + 0.13, 0.11, 0.20) }),
   ];
 
   return {
@@ -329,7 +330,7 @@ module.exports = function createPaletteRouter() {
       return res.status(400).json({ error: 'Invalid image URL' });
     }
 
-    const cacheKey = `palette:v3:${target.toString()}`;
+    const cacheKey = `palette:v5:${target.toString()}`;
 
     // ── Cache HIT ────────────────────────────────────────────────────────────
     const cached = cache.get(cacheKey);

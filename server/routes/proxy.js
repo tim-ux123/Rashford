@@ -203,9 +203,11 @@ async function proxyApiRequest(reqUrl, req, res) {
   if (isSearch && isEmptyResult) shouldCache = false;
 
   if (shouldCache) {
-    // 歌词/封面内容稳定，长缓存（30 分钟）；搜索结果 15 分钟减少上游压力；榜单/直链保持 5 分钟
+    // 歌词/封面内容稳定，长缓存（30 分钟）；搜索结果 15 分钟减少上游压力；
+    // 榜单/歌单/广场每天才更新，同样 30 分钟长缓存（刷新秒回）；音频直链保持 5 分钟
     const types = parsedReq.searchParams.get('types') || '';
-    const ttl = (types === 'lyric' || types === 'pic') ? 1800 : (types === 'search' ? 900 : 300);
+    const longCache = types === 'lyric' || types === 'pic' || types === 'playlist' || types === 'playlist_top' || types === 'board' || types === 'artist';
+    const ttl = longCache ? 1800 : (types === 'search' ? 900 : 300);
     cache.set(cacheKey, { body: responseText, contentType }, ttl);
     console.log(`[Cache PUT] Saved to cache: ${reqUrl}`);
   }

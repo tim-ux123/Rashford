@@ -4,8 +4,10 @@
  *   左下角：睡眠定时（toggleSleepTimer）、听歌盲盒（openBlindBox）、频谱可视化（toggleSpectrum）
  *   其他：快捷键面板（openShortcutsHelp）、场景电台、每日推荐、心动电台（openHeartRadio）
  */
-import { API } from "../constants.js";
+import { API, normalizeArtistText, isBlockedArtist, isBlockedArtistName, toSimplified } from "../constants.js";
 import { isRemoteSyncEnabled, persistStorageItems, safeSetLocalStorage } from "../core/storage.js";
+import { ensureAnalyser } from "../core/audio-analyser.js";
+import { getHolidayInfo, buildHolidaySongs } from "./holidays.js";
 
 let styleInjected = false;
 function ensureStyle() {
@@ -65,8 +67,9 @@ function ensureStyle() {
         .ft-rank-row.is-clickable { cursor: pointer; border: 1px solid transparent; transition: background .16s ease, border-color .16s ease; }
         .ft-rank-row.is-clickable:hover { background: var(--item-hover-bg, rgba(128,128,128,.16)); border-color: var(--primary-color); }
         .ft-rank-no { width: 18px; height: 18px; border-radius: 6px; font-size: .66rem; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; background: var(--component-bg, rgba(128,128,128,.18)); color: var(--text-secondary-color, #999); flex-shrink: 0; }
-        .ft-rank-row:nth-child(1) .ft-rank-no { background: var(--primary-color); color: #fff; }
-        .ft-rank-row:nth-child(2) .ft-rank-no, .ft-rank-row:nth-child(3) .ft-rank-no { color: var(--primary-color); }
+        .ft-rank-row:nth-child(1) .ft-rank-no { background: linear-gradient(135deg,#ffd76e,#f5b301); color:#5a3d00; box-shadow:0 2px 8px rgba(245,179,1,.35); }
+        .ft-rank-row:nth-child(2) .ft-rank-no { background: linear-gradient(135deg,#eef1f6,#c3c9d4); color:#3f4654; box-shadow:0 2px 8px rgba(160,170,190,.3); }
+        .ft-rank-row:nth-child(3) .ft-rank-no { background: linear-gradient(135deg,#f0b98a,#cd7f32); color:#4a2708; box-shadow:0 2px 8px rgba(205,127,50,.32); }
         .ft-rank-main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .ft-rank-name { font-weight: 600; }
         .ft-rank-sub { color: var(--row-sub-text, #999); font-size: .72rem; margin-left: 6px; }
@@ -209,7 +212,7 @@ function splitSongArtists(song) {
     const arr = Array.isArray(raw) ? raw : String(raw || "").split(/\s*\/\s*|\s*,\s*|、|&|×|feat\.?\s*/i);
     const names = arr
         .map((a) => (typeof a === "string" ? a : (a && a.name) || ""))
-        .map((s) => s.trim())
+        .map((s) => normalizeArtistText(s).trim())
         .filter((s) => s && s !== "未知艺术家" && !/本地|未知/.test(s));
     return Array.from(new Set(names)).slice(0, 3);
 }
@@ -253,8 +256,9 @@ let statsCache = null;
 function getStats() {
     if (statsCache) return statsCache;
     const base = emptyStats();
+    let raw = null;
     try {
-        const raw = JSON.parse(localStorage.getItem(STATS_STORAGE_KEY) || "null");
+        raw = JSON.parse(localStorage.getItem(STATS_STORAGE_KEY) || "null");
         if (raw && typeof raw === "object") {
             base.totalSec = Math.max(0, Number(raw.totalSec) || 0);
             base.totalPlays = Math.max(0, Number(raw.totalPlays) || 0);
@@ -267,10 +271,11 @@ function getStats() {
             if (raw.songs && typeof raw.songs === "object") {
                 Object.keys(raw.songs).forEach((k) => {
                     const it = raw.songs[k];
-                    if (it && it.name) {
+                    // 黑名单歌手：历史歌曲记录一并清除
+                    if (it && it.name && !isBlockedArtistName(String(it.artist || ""))) {
                         base.songs[k] = {
-                            name: String(it.name),
-                            artist: String(it.artist || ""),
+                            name: toSimplified(String(it.name)),
+                            artist: normalizeArtistText(String(it.artist || "")),
                             pic: String(it.pic || ""),
                             count: Math.max(1, Number(it.count) || 1),
                             last: Number(it.last) || 0,
@@ -280,21 +285,33 @@ function getStats() {
             }
             if (raw.artists && typeof raw.artists === "object") {
                 Object.keys(raw.artists).forEach((k) => {
+                    if (isBlockedArtistName(k)) return;   // 黑名单歌手不进入统计
                     const it = raw.artists[k];
-                    if (it && typeof it === "object") {
-                        const count = Math.max(0, Number(it.count) || 0);
-                        if (count > 0) base.artists[k] = { count, pic: typeof it.pic === "string" ? it.pic : "" };
-                    } else {
-                        const count = Math.max(0, Number(it) || 0);
-                        if (count > 0) base.artists[k] = { count, pic: "" };
-                    }
+                    const kk = normalizeArtistText(k);     // 繁体键归并：周杰倫 与 周杰伦 合并计数
+                    const isObj = it && typeof it === "object";
+                    const count = isObj ? Math.max(0, Number(it.count) || 0) : Math.max(0, Number(it) || 0);
+                    if (count <= 0) return;
+                    const pic = isObj && typeof it.pic === "string" ? it.pic : "";
+                    const prev = base.artists[kk];
+                    base.artists[kk] = { count: (prev ? prev.count : 0) + count, pic: (prev && prev.pic) || pic };
                 });
             }
             if (Array.isArray(raw.recent)) {
                 base.recent = raw.recent
-                    .filter((r) => r && r.name)
+                    .filter((r) => r && r.name && !isBlockedArtistName(String(r.artist || "")))
                     .slice(0, STATS_MAX_RECENT)
-                    .map((r) => ({ key: String(r.key || ""), name: String(r.name), artist: String(r.artist || ""), pic: typeof r.pic === "string" ? r.pic : "", time: Number(r.time) || 0 }));
+                    .map((r) => ({ key: String(r.key || ""), name: toSimplified(String(r.name)), artist: normalizeArtistText(String(r.artist || "")), pic: typeof r.pic === "string" ? r.pic : "", time: Number(r.time) || 0 }));
+            }
+        }
+    } catch (_) { /* ignore */ }
+    // 物理清除：原始数据里存在黑名单条目时，立即把清洗后的统计写回本地并推云端（一次性的彻底删除）
+    try {
+        if (raw) {
+            const rawCount = Object.keys(raw.songs || {}).length + Object.keys(raw.artists || {}).length + (Array.isArray(raw.recent) ? raw.recent.length : 0);
+            const cleanCount = Object.keys(base.songs).length + Object.keys(base.artists).length + base.recent.length;
+            if (rawCount > cleanCount) {
+                safeSetLocalStorage(STATS_STORAGE_KEY, JSON.stringify(base), { skipRemote: true });
+                if (isRemoteSyncEnabled()) persistStorageItems({ [STATS_STORAGE_KEY]: JSON.stringify(base) });
             }
         }
     } catch (_) { /* ignore */ }
@@ -337,6 +354,7 @@ function recordListenStart(stats, song) {
     const key = trackKeyOf(song);
     if (!key) return;
     const artistText = Array.isArray(song.artist) ? song.artist.join(" / ") : (song.artist || "未知歌手");
+    if (isBlockedArtistName(artistText)) return;   // 黑名单歌手：不再计数、不进最近听过
     const pic = typeof song.pic === "string" ? song.pic : "";
     const now = Date.now();
     stats.totalPlays += 1;
@@ -494,13 +512,14 @@ export function openListenStats({ state, dom, onPlayFavorites }) {
             const count = isObj ? (Number(info.count) || 0) : (Number(info) || 0);
             return { name, count, pic: artistPics[name] || "" };
         })
-        .filter((it) => it.count > 0)
+        .filter((it) => it.count > 0 && !isBlockedArtistName(String(it.name || "")))
         .sort((a, b) => b.count - a.count)
         .slice(0, 5);
     const topSongs = Object.values(stats.songs)
+        .filter((it) => !isBlockedArtistName(String((it && it.artist) || "")))
         .sort((a, b) => (b.count - a.count) || ((b.last || 0) - (a.last || 0)))
         .slice(0, 5);
-    const recent = (stats.recent || []).slice(0, 5);
+    const recent = (stats.recent || []).filter((r) => r && !isBlockedArtistName(String(r.artist || ""))).slice(0, 5);
     const hasData = stats.totalPlays > 0 || topSongs.length > 0;
 
     const artistsHtml = topArtists.length ? `<div class="ft-stat-section">
@@ -525,7 +544,7 @@ export function openListenStats({ state, dom, onPlayFavorites }) {
             return `
             <div class="ft-rank-row">
                 <span class="ft-rank-no">${i + 1}</span>
-                <span class="ft-rank-cover"><i class="fas fa-music"></i>${cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : ""}</span>
+                <span class="ft-rank-cover" data-stc="${i}"><i class="fas fa-music"></i>${cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : ""}</span>
                 <span class="ft-rank-main"><span class="ft-rank-name">${esc(it.name)}</span><span class="ft-rank-sub">${esc(it.artist || "未知歌手")}</span></span>
                 <span class="ft-rank-count">${it.count} 次</span>
             </div>`;
@@ -534,11 +553,11 @@ export function openListenStats({ state, dom, onPlayFavorites }) {
 
     const recentHtml = recent.length ? `<div class="ft-stat-section">
         <div class="ft-stat-heading"><i class="fas fa-clock-rotate-left"></i>最近播放</div>
-        <div class="ft-rank-list">${recent.map((it) => {
+        <div class="ft-rank-list">${recent.map((it, ri) => {
             const cover = toCoverUrl(it.pic || (stats.songs[it.key] && stats.songs[it.key].pic) || "");
             return `
             <div class="ft-rank-row">
-                <span class="ft-rank-cover"><i class="fas fa-music"></i>${cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : ""}</span>
+                <span class="ft-rank-cover" data-rstc="${ri}"><i class="fas fa-music"></i>${cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : ""}</span>
                 <span class="ft-rank-main"><span class="ft-rank-name">${esc(it.name)}</span><span class="ft-rank-sub">${esc(it.artist || "未知歌手")}</span></span>
                 <span class="ft-rank-time">${esc(formatRecentTime(it.time))}</span>
             </div>`;
@@ -586,6 +605,28 @@ export function openListenStats({ state, dom, onPlayFavorites }) {
         });
     });
     const playFavBtnEl = mask.querySelector("#ftStatsPlayFav");
+    // 统计列表封面补齐：无图条目按歌名+歌手搜网易云，取首个带封面结果回填
+    const fillStatCover = (el, song) => {
+        if (!el || el.querySelector("img")) return;
+        API.search(`${song.name} ${song.artist || ""}`.trim(), "netease", 5, 1).then((list) => {
+            const hit = (Array.isArray(list) ? list : []).find((s) => s && s.pic && !/109951163188086920/.test(String(s.pic)));
+            if (!hit || !mask.isConnected || el.querySelector("img")) return;
+            const img = document.createElement("img");
+            img.alt = "";
+            img.loading = "lazy";
+            img.addEventListener("error", () => img.classList.add("is-broken"), { once: true });
+            img.src = toCoverUrl(hit.pic);
+            el.appendChild(img);
+        }).catch(() => {});
+    };
+    topSongs.forEach((it, i) => {
+        if (it.pic) return;
+        fillStatCover(mask.querySelector(`.ft-rank-cover[data-stc="${i}"]`), it);
+    });
+    recent.forEach((it, ri) => {
+        if (it.pic || (stats.songs[it.key] && stats.songs[it.key].pic)) return;
+        fillStatCover(mask.querySelector(`.ft-rank-cover[data-rstc="${ri}"]`), it);
+    });
     if (playFavBtnEl) {
         playFavBtnEl.addEventListener("click", async () => {
             close();
@@ -762,8 +803,11 @@ export function openSceneRadio({ state, dom, onSongs }) {
 
 /* ─────────────────────────── 每日推荐 ─────────────────────────── */
 
-const DAILY_REC_KEY = "rashfordDailyRec.v2";
+const DAILY_REC_KEY = "rashfordDailyRec.v5";
 const DAILY_TARGET = 12;
+// 每日推荐兜底榜单；其中 Billboard/UK 为外语榜，合计最多进 3 首，防止中文榜限流时整行变英文
+const DAILY_BOARD_IDS = ["3778678", "3779629", "19723756", "2884035", "13372522766", "14028249541", "60198", "180106"];
+const DAILY_FOREIGN_IDS = new Set(["60198", "180106"]);
 
 function todayKeyOf() {
     const d = new Date();
@@ -775,7 +819,7 @@ function normalizeRecSong(song) {
     return {
         id: String(song.id ?? ""),
         name: song.name,
-        artist: Array.isArray(song.artist) ? song.artist.join(" / ") : (song.artist || "未知艺术家"),
+        artist: normalizeArtistText(Array.isArray(song.artist) ? song.artist.join(" / ") : (song.artist || "未知艺术家")),
         album: song.album || "",
         source: song.source || "netease",
         lyric_id: song.lyric_id || song.id,
@@ -804,28 +848,44 @@ export async function buildDailyRecommendations(state) {
         const k = trackKeyOf(s);
         if (k) owned.add(k);
     });
-    // 根据播放列表 + 收藏统计常听歌手
+    // 根据播放列表 + 收藏统计常听歌手（用户规则：每日推荐不再掺周杰伦，口味歌手直接排除）
     const counts = new Map();
     [...(state.playlistSongs || []), ...(state.favoriteSongs || [])].forEach((s) => {
         splitSongArtists(s).forEach((n) => counts.set(n, (counts.get(n) || 0) + 1));
     });
-    const tasteArtists = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name]) => name);
+    const tasteArtists = Array.from(counts.entries()).filter(([name]) => !/周杰倫|周杰伦|jay\s*chou/i.test(name)).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name]) => name);
     const tasteSet = new Set(tasteArtists);
 
-    const [tasteResults, hotRes, newRes] = await Promise.all([
+    // 节日（元旦/春节/情人节/圣诞/国庆…）：只掺少量节日主题歌点缀，主体仍按口味推荐
+    const holiday = getHolidayInfo();
+    const holidayP = holiday ? buildHolidaySongs(holiday, 4) : Promise.resolve([]);
+
+    const [tasteResults, radarLists, festRaw] = await Promise.all([
         Promise.all(tasteArtists.slice(0, 2).map(async (name) => {
             try { const r = await API.search(name, "netease", 12, 1); return Array.isArray(r) ? r : []; } catch (_) { return []; }
         })),
-        API.getRadarPlaylist("3778678", { limit: 40 }).catch(() => []),
-        API.getRadarPlaylist("3779629", { limit: 30 }).catch(() => []),
+        // 八张官方榜单并行兜量：单榜失败/限流时仍有足够候选（此前榜单太少，断两个就整行空掉）
+        Promise.all(DAILY_BOARD_IDS.map((id) =>
+            API.getRadarPlaylist(id, { limit: 30 }).catch(() => []))),
+        holidayP.catch(() => []),
     ]);
 
     const seen = new Set(owned);
-    const pickUnique = (list, limit) => {
+    const holidayPicked = (Array.isArray(festRaw) ? festRaw : []).map(normalizeRecSong).filter((s) => {
+        if (!s) return false;
+        const k = trackKeyOf(s);
+        if (!k || seen.has(k)) return false;
+        seen.add(k);
+        return true;
+    });
+    const pickUnique = (list, limit, requireArt = false) => {
         const out = [];
         for (const raw of shuffleList(list || [])) {
             const s = normalizeRecSong(raw);
             if (!s) continue;
+            if (isBlockedArtist(s)) continue;   // 冒名蹭榜账号直接剔除
+            // 口味池/榜单池优先收"有封面来源"的歌，避免首页卡片长时间转圈
+            if (requireArt && !s.pic && !s.pic_id) continue;
             const k = trackKeyOf(s);
             if (!k || seen.has(k)) continue;
             seen.add(k);
@@ -835,30 +895,51 @@ export async function buildDailyRecommendations(state) {
         return out;
     };
 
-    const tastePool = tasteResults.flat().filter((s) => s && s.name && splitSongArtists(s).some((n) => tasteSet.has(n)));
-    const picked = pickUnique(tastePool, 6);
+    // 口味池剔除周杰伦（网易云上的"周杰倫"条目多为翻唱/AI/异体字冒牌上传；用户已要求每日推荐不推周杰伦）
+    const JAY_RE = /周杰倫|周杰伦|jay\s*chou/i;
+    const artistTextOf = (s) => Array.isArray(s && s.artist) ? s.artist.join(" ") : String((s && (s.artist || s.artists)) || "");
+    const tastePool = tasteResults.flat().filter((s) => s && s.name && !JAY_RE.test(artistTextOf(s)) && splitSongArtists(s).some((n) => tasteSet.has(n)));
+    const personalTarget = Math.max(4, DAILY_TARGET - holidayPicked.length);
+    const picked = pickUnique(tastePool, Math.min(6, Math.max(2, personalTarget - 2)), true);
 
-    const hotArr = Array.isArray(hotRes) ? hotRes : [];
-    const newArr = Array.isArray(newRes) ? newRes : [];
+    // 榜单纯轮转混排；外语榜（Billboard/UK）限量 3 首
+    const boards = (Array.isArray(radarLists) ? radarLists : [])
+        .map((list, bi) => ({ list, foreign: DAILY_FOREIGN_IDS.has(DAILY_BOARD_IDS[bi]) }))
+        .filter((b) => Array.isArray(b.list) && b.list.length);
     const mixed = [];
-    for (let i = 0; i < Math.max(hotArr.length, newArr.length); i++) {
-        if (hotArr[i]) mixed.push(hotArr[i]);
-        if (newArr[i]) mixed.push(newArr[i]);
+    let foreignUsed = 0;
+    for (let i = 0; i < 30; i++) {
+        for (const b of boards) {
+            if (!b.list[i]) continue;
+            if (b.foreign) {
+                if (foreignUsed >= 3) continue;
+                foreignUsed += 1;
+            }
+            mixed.push(b.list[i]);
+        }
     }
-    if (picked.length < DAILY_TARGET) picked.push(...pickUnique(mixed, DAILY_TARGET - picked.length));
-    if (picked.length < DAILY_TARGET) picked.push(...pickUnique(hotArr, DAILY_TARGET - picked.length));
-    return shuffleList(picked).slice(0, DAILY_TARGET);
+    if (picked.length < personalTarget) picked.push(...pickUnique(mixed, personalTarget - picked.length, true));
+    if (picked.length < personalTarget) picked.push(...pickUnique(mixed, personalTarget - picked.length));
+    // 终极兜底：榜单接口偶发失败时，用网易云关键词池补齐华语歌
+    if (picked.length < personalTarget) {
+        const rescueLists = await Promise.all(["华语流行", "热门歌曲", "网络热歌"].map((kw) =>
+            API.search(kw, "netease", 20, 1).catch(() => [])));
+        const rescue = rescueLists.flat().filter((s) => s && s.name && !JAY_RE.test(artistTextOf(s)));
+        picked.push(...pickUnique(rescue, personalTarget - picked.length));
+    }
+    return shuffleList([...holidayPicked, ...picked]).slice(0, DAILY_TARGET);
 }
 
 export function openDailyRec({ state, dom, onSongs }) {
     ensureStyle();
     const now = new Date();
+    const holiday = getHolidayInfo(now);
     const weekLabels = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
     let songs = readDailyCache();
     let loading = !songs;
     let errorMsg = "";
 
-    const { mask, close } = createModal("ftDailyModal", "🎵 每日推荐", `<div id="ftDailyRoot"></div>`, null, "ft-modal--wide");
+    const { mask, close } = createModal("ftDailyModal", holiday ? `${holiday.emoji} ${holiday.name} · 每日推荐` : "🎵 每日推荐", `<div id="ftDailyRoot"></div>`, null, "ft-modal--wide");
     const root = mask.querySelector("#ftDailyRoot");
 
     const formatDur = (ms) => {
@@ -877,8 +958,8 @@ export function openDailyRec({ state, dom, onSongs }) {
             <div class="ft-daily-hero">
                 <div class="ft-daily-date"><span class="ft-daily-day">${now.getDate()}</span><span class="ft-daily-month">${now.getMonth() + 1}月 · ${weekLabels[now.getDay()]}</span></div>
                 <div class="ft-daily-info">
-                    <div class="ft-daily-title">${loading ? "正在为你准备今日推荐…" : (errorMsg ? "今日推荐暂时走丢了" : `今日推荐 · ${songs.length} 首`)}</div>
-                    <div class="ft-daily-sub">${loading ? "正在根据你的收藏和常听歌手挑选歌曲" : "根据你的收藏与常听歌手生成，每天更新一次，点击任意歌曲即可播放"}</div>
+                    <div class="ft-daily-title">${loading ? "正在为你准备今日推荐…" : (errorMsg ? "今日推荐暂时走丢了" : (holiday ? `${holiday.name}特别推荐 · ${songs.length} 首` : `今日推荐 · ${songs.length} 首`))}</div>
+                    <div class="ft-daily-sub">${loading ? "正在根据你的收藏和常听歌手挑选歌曲" : (holiday ? `今天是${holiday.emoji}${holiday.name}，节日主题歌搭配你的常听口味` : "根据你的收藏与常听歌手生成，每天更新一次，点击任意歌曲即可播放")}</div>
                 </div>
             </div>`;
         if (loading) {
@@ -974,23 +1055,12 @@ export function toggleSpectrum({ dom, button }) {
     if (spectrum.on) { stopSpectrum(button); return; }
     const audio = dom && (dom.audioPlayer || document.getElementById("audioPlayer"));
     if (!audio) return;
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    if (!spectrum.ctx) {
-        try {
-            spectrum.ctx = new AC();
-            spectrum.source = spectrum.ctx.createMediaElementSource(audio);
-            spectrum.analyser = spectrum.ctx.createAnalyser();
-            spectrum.analyser.fftSize = 128;
-            spectrum.analyser.smoothingTimeConstant = 0.82;
-            spectrum.source.connect(spectrum.analyser);
-            spectrum.analyser.connect(spectrum.ctx.destination);
-        } catch (err) {
-            console.warn("频谱初始化失败:", err);
-            return;
-        }
-    }
-    spectrum.ctx.resume().catch(() => {});
+    // 与节拍呼吸共用分析器单例（同一 audio 元素只能绑定一次 MediaElementSource）
+    const pack = ensureAnalyser(audio);
+    if (!pack) return;
+    spectrum.ctx = pack.ctx;
+    spectrum.analyser = pack.analyser;
+    spectrum.data = pack.data;
     const canvas = document.createElement("canvas");
     canvas.id = "rfSpectrumCanvas";
     canvas.className = "ft-spectrum-canvas";

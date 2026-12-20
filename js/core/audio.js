@@ -50,7 +50,7 @@ function applySwitchFade(audio, state) {
 }
 
 // 跨源兜底：当前音源解析不出直链时（如网易云 VIP、bilibili 的 BV 号），按歌名+歌手在其他音源找同名可播歌曲
-const FALLBACK_SOURCES = ["bilibili", "kuwo", "netease"];
+const FALLBACK_SOURCES = ["bilibili", "netease"];
 
 async function findPlayableFallback(song, quality = "320") {
     const norm = (s) => String(s || "").toLowerCase().replace(/[\s()（）\[\]【】·、,，.。'"~\-—]/g, "");

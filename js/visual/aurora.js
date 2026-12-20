@@ -165,7 +165,7 @@ export function applyDynamicGradient(state, dom, options = {}) {
 
     let targetGradient = defaults.gradient || "";
     let targetColors = isDark
-        ? ["#0e3029", "#164e43", "#1a6b5c", "#0b1d19", "#34d1b6"]
+        ? ["#14493d", "#1f6d5e", "#2a937e", "#0e2b25", "#45e8ca"]
         : ["#4a90e2", "#50e3c2", "#b8e986", "#7b92b2", "#1abc9c"];
     let targetTokens = defaults;
 

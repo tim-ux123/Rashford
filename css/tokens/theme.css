@@ -53,14 +53,14 @@
 }
 
 .dark-mode {
-    --palette-c1: #0e3029;
-    --palette-c2: #164e43;
-    --palette-c3: #1a6b5c;
-    --palette-c4: #0b1d19;
-    --palette-accent: #34d1b6;
-    --palette-glow: rgba(52, 209, 182, 0.4);
+    --palette-c1: #14493d;
+    --palette-c2: #1f6d5e;
+    --palette-c3: #2a937e;
+    --palette-c4: #0e2b25;
+    --palette-accent: #45e8ca;
+    --palette-glow: rgba(69, 232, 202, 0.5);
 
-    --bg-gradient: radial-gradient(circle at 20% 20%, #0d1e1c 0%, #071312 60%, #020606 100%);
+    --bg-gradient: radial-gradient(circle at 20% 20%, #144239 0%, #0c2a24 55%, #051410 100%);
 
     --container-bg: rgba(18, 22, 28, 0.42);
     --component-bg: rgba(255, 255, 255, 0.05);
@@ -170,8 +170,87 @@ body.background-transitioning .background-stage__layer--transition {
     height: 140%;
     overflow: hidden;
     pointer-events: none;
-    opacity: 0.85;
+    opacity: 1;
     transform: translateZ(0);
+}
+
+/* 呼吸氛围：播放中整片极光随缓慢节拍明暗起伏、微微胀缩，暂停即定格 */
+.background-stage__layer--base .aurora-mesh {
+    animation: aurora-breath 6.5s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+    will-change: opacity, transform;
+}
+
+body:not(.is-playing) .background-stage__layer--base .aurora-mesh {
+    animation-play-state: paused;
+}
+
+@keyframes aurora-breath {
+    0%, 100% {
+        opacity: 0.72;
+        transform: scale(1);
+    }
+    50% {
+        opacity: 1;
+        transform: scale(1.06);
+    }
+}
+
+/* 节拍呼吸：全屏淡彩薄染，低频鼓点能量由 JS 逐帧写入透明度（像灯光师推总闸，无中心光斑） */
+.beat-glow {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(175deg, var(--palette-accent) 0%, var(--palette-glow) 55%, transparent 100%);
+    opacity: 0;
+    mix-blend-mode: screen;
+    pointer-events: none;
+    will-change: opacity;
+    transition: opacity 0.25s linear;
+}
+
+/* 切歌涟漪：换歌瞬间一圈主题色光环自中心快速扩散消退 */
+.switch-ripple {
+    position: absolute;
+    left: 50%;
+    top: 52%;
+    width: 70vmax;
+    height: 70vmax;
+    margin: -35vmax 0 0 -35vmax;
+    border-radius: 50%;
+    background: radial-gradient(circle, transparent 28%, var(--palette-glow) 42%, transparent 58%);
+    opacity: 0;
+    mix-blend-mode: screen;
+    pointer-events: none;
+    will-change: opacity, transform;
+}
+
+body.background-rippling .switch-ripple {
+    animation: switch-ripple 1.2s var(--spring-smooth) forwards;
+}
+
+@keyframes switch-ripple {
+    0%   { opacity: 0.6; transform: scale(0.2); }
+    100% { opacity: 0; transform: scale(1.5); }
+}
+
+/* 鼠标氛围极光：大光团 + 三层回声拖尾，JS 逐帧写 transform/opacity 跟随光标 */
+.cursor-aurora,
+.cursor-aurora__echo {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 23vmax;
+    height: 23vmax;
+    margin: -11.5vmax 0 0 -11.5vmax;
+    border-radius: 50%;
+    background: radial-gradient(circle, var(--palette-accent) 0%, var(--palette-glow) 42%, transparent 66%);
+    opacity: 0;
+    mix-blend-mode: screen;
+    pointer-events: none;
+    will-change: transform, opacity;
+}
+
+.cursor-aurora {
+    transition: opacity 0.4s ease-out;
 }
 
 /* 模糊放在每个光球自身：模糊纹理只栅格化一次，动画只走合成器 transform，
@@ -179,7 +258,7 @@ body.background-transitioning .background-stage__layer--transition {
 .aurora-orb {
     position: absolute;
     border-radius: 42% 58% 70% 30% / 45% 45% 55% 55%;
-    filter: blur(50px) saturate(140%);
+    filter: blur(52px) saturate(170%);
     will-change: transform;
 }
 
@@ -266,15 +345,17 @@ body.background-transitioning .background-stage__layer--transition .aurora-orb {
     inset: 0;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
-    background: radial-gradient(circle at 50% 40%, rgba(0,0,0,0.01) 0%, rgba(0,0,0,0.18) 100%);
+    background: radial-gradient(circle at 50% 40%, rgba(0,0,0,0) 0%, rgba(0,0,0,0.08) 100%);
 }
 
 .dark-mode .background-stage__glass-scrim {
-    background: radial-gradient(circle at 50% 40%, rgba(0,0,0,0.22) 0%, rgba(0,0,0,0.6) 100%);
+    background: radial-gradient(circle at 50% 40%, rgba(0,0,0,0.02) 0%, rgba(0,0,0,0.28) 100%);
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .aurora-orb {
+    .aurora-orb,
+    .background-stage__layer--base .aurora-mesh,
+    body.background-rippling .switch-ripple {
         animation: none !important;
     }
 }

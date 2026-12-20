@@ -104,6 +104,7 @@ let page = null;
 let ready = false;
 let warming = null;
 let gdstudioDownUntil = 0; // gdstudio 全部节点不可用时的熔断截止时间戳，期间请求快速失败不再挂起
+let gdstudioFailStreak = 0; // 连续整轮浏览器中转失败计数：达到 2 次熔断 5 分钟，避免每个请求空等 20s
 
 const cache = new Map(); // key -> { time, status, body }
 const TTL_API = 5 * 60 * 1000;
@@ -234,6 +235,7 @@ async function warmUp() {
               console.log('[relay] 同源迁移异常(忽略):', e.message);
             }
             ready = true;
+            gdstudioFailStreak = 0;
             console.log(`[relay] ✅ CF 挑战已通过，就绪节点: ${new URL(API_BASES[idx]).hostname}（页面已迁移至同源）`);
             return true;
           }
@@ -242,7 +244,7 @@ async function warmUp() {
       console.log(`[relay] 等待过盾… (第${round + 1}轮)`);
       await new Promise((r) => setTimeout(r, 2000));
     }
-    gdstudioDownUntil = Date.now() + 30 * 1000;
+    gdstudioDownUntil = Date.now() + 5 * 60 * 1000;
     return false;
   })().finally(() => { warming = null; });
   return warming;
@@ -385,6 +387,50 @@ const QQ_HEADERS = {
 function qqClean(s) { return decodeHtmlEntities(String(s || '').replace(/<[^>]+>/g, '')).trim(); }
 function qqPic(albummid) { return `https://y.gtimg.cn/music/photo_new/T002R300x300M000${albummid}.jpg`; }
 
+/* QQ 匿名直链（musicu.fcg GetVkey）：免费曲可拿到完整 mp3；
+   VIP 曲（如周杰伦）purl 为空或只有 30s 试听（T001 前缀），此时交给跨源兜底 */
+async function tencentVkeyUrl(mid, kbps) {
+  try {
+    const data = {
+      loginUin: '0',
+      comm: { ct: 24, cv: 0 },
+      req_0: {
+        module: 'music.vkey.GetVkey',
+        method: 'UrlGetVkey',
+        param: {
+          guid: '3330050852',
+          fmt: 'mp3',
+          uin: '0',
+          tipoff: 0,
+          needCover: 1,
+          midlist: [{ fileMedium: kbps >= 320 ? 'M800' : 'M500', fileLarge: '', fileSize: '', fileTryout: '', mid, note: 0, player: 0 }],
+        },
+      },
+    };
+    const r = await fetch(`https://u.y.qq.com/cgi-bin/musicu.fcg?format=json&data=${encodeURIComponent(JSON.stringify(data))}`, { headers: QQ_HEADERS, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const d = j && j.req_0 && j.req_0.data;
+    const info = d && Array.isArray(d.midurlinfo) ? d.midurlinfo[0] : null;
+    const purl = info && String(info.purl || '');
+    if (!purl || !/^(M500|M800)/.test(purl)) return null;
+    const sip = (Array.isArray(d.sip) && d.sip[0]) || 'https://dl.stream.qqmusic.qq.com/';
+    return { url: sip + purl, br: purl.startsWith('M800') ? 320000 : 128000, size: Number(info.fileSize) || 0 };
+  } catch { return null; }
+}
+
+async function tencentSongMeta(mid) {
+  try {
+    const r = await fetch(`https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg?songmid=${mid}&format=json&g_tk=5381`, { headers: QQ_HEADERS, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const song = j && Array.isArray(j.data) ? j.data[0] : null;
+    if (!song || !song.title) return null;
+    const artist = Array.isArray(song.singer) ? song.singer.map((x) => qqClean(x && x.name)).filter(Boolean).join(' ') : '';
+    return { name: qqClean(song.title), artist, durationMs: (Number(song.interval) || 0) * 1000 };
+  } catch { return null; }
+}
+
 async function tencentFastFetch(types, p) {
   try {
     if (types === 'search') {
@@ -470,6 +516,18 @@ async function tencentFastFetch(types, p) {
           };
         }).filter((x) => x.name),
       });
+    }
+    // QQ 播放链接：匿名直链优先，VIP/无直链走跨源（B 站原曲音轨 → 酷我），
+    // 彻底摆脱对 gdstudio 浏览器中转的依赖（gdstudio 被 Cloudflare 挑战挡住时整条链全挂）
+    if (types === 'url') {
+      const mid = String(p.get('id') || '');
+      if (!/^[0-9A-Za-z]{10,20}$/.test(mid)) return null;
+      const kbps = parseInt(p.get('br') || '320', 10) || 320;
+      const direct = await tencentVkeyUrl(mid, kbps);
+      if (direct) return JSON.stringify(direct);
+      const meta = await tencentSongMeta(mid);
+      const fb = await fallbackAudioFromMeta('tencent', mid, meta, true);
+      return fb ? JSON.stringify(fb) : null;
     }
   } catch { /* 失败回落慢速链路 */ }
   return null;
@@ -687,7 +745,9 @@ async function bilibiliAudioResolve(name, artist, durationMs) {
     const nName = normText(name);
     const nArtist = normText(artist);
     if (!nName) return null;
-    const BAD_RE = /伴奏|ktv|片段|铃声|纯音乐|翻唱|cover|dj|remix|现场|live|演唱会|钢琴|吉他|教程|教学|指法|谱|鬼畜|混剪|串烧|合集|盘点|reaction/i;
+    // 无人声版本（伴奏/纯音乐等）直接淘汰——它们时长完全吻合，仅靠扣分挡不住
+    const HARD_BAD_RE = /伴奏|ktv|铃声|纯音乐|无人声|instrumental|钢琴|吉他|八音盒|教程|教学|指法|曲谱|0\.9x|加速|慢速|升调|降调/i;
+    const BAD_RE = /片段|翻唱|cover|dj|remix|现场|live|演唱会|鬼畜|混剪|串烧|合集|盘点|reaction/i;
     const scored = list
       .filter((v) => v && v.bvid)
       .map((v, i) => {
@@ -700,7 +760,8 @@ async function bilibiliAudioResolve(name, artist, durationMs) {
         else score -= 100; // 标题不含歌名直接淘汰
         if (nArtist && tn.includes(nArtist)) score += 60;
         else if (nArtist) score -= 45;
-        if (BAD_RE.test(rawTitle)) score -= 120;
+        if (HARD_BAD_RE.test(rawTitle)) score -= 100000;
+        else if (BAD_RE.test(rawTitle)) score -= 120;
         if (durationMs && durSec) {
           const diff = Math.abs(durSec - durationMs / 1000);
           if (diff <= 10) score += 80;
@@ -741,7 +802,9 @@ async function kuwoUrlByRid(rid) {
 /* 在酷我按歌名(+歌手)挑选最匹配且确实可播的音频直链（过滤伴奏/KTV/片段等） */
 async function kuwoResolvePlayable(name, artist, excludeRid = '') {
   try {
-    const keyword = `${name} ${artist || ''}`.trim();
+    // 歌名常带 (旧版)/（Live）等括注，搜索与匹配都按去括注主名来，否则酷我搜不到原唱
+    const baseName = String(name).replace(/[（(【\[][^）)】\]]{0,16}[）)】\]]/g, ' ').replace(/\s+/g, ' ').trim() || name;
+    const keyword = `${baseName} ${artist || ''}`.trim();
     const r = await fetch(`http://search.kuwo.cn/r.s?all=${encodeURIComponent(keyword)}&ft=music&itemset=web_2013&client=kt&pn=0&rn=10&rformat=json&encoding=utf8`, {
       headers: { 'User-Agent': UA },
       signal: AbortSignal.timeout(8000),
@@ -751,7 +814,8 @@ async function kuwoResolvePlayable(name, artist, excludeRid = '') {
     let j = null;
     try { j = JSON.parse(text); } catch { try { j = JSON.parse(text.replace(/'/g, '"')); } catch { return null; } }
     const list = j && Array.isArray(j.abslist) ? j.abslist : [];
-    const nName = normText(name);
+    const nName = normText(baseName);
+    const nNameFull = normText(name);
     const nArtist = normText(artist);
     if (!nName) return null;
     const BAD_RE = /伴奏|ktv|片段|铃声|纯音乐|翻唱|cover|原唱|改编|dj|remix|现场|live|演唱会|钢琴|吉他|八音盒|烟嗓|女声|男声|0\.9x|加速|慢速|升调|降调|mp3\.\d/i;
@@ -772,11 +836,12 @@ async function kuwoResolvePlayable(name, artist, excludeRid = '') {
       // 明显是翻唱/伴奏/改版的直接剔除；歌名必须能对上
       .filter((c) => /^\d+$/.test(c.rid) && c.rid !== String(excludeRid) && c.nn
         && !BAD_RE.test(c.name) && !BAD_RE.test(c.artist)
-        && (c.nn === nName || c.nn.includes(nName) || nName.includes(c.nn)))
+        && (c.nn === nName || c.nn.includes(nName) || nName.includes(c.nn)
+          || c.nn === nNameFull || c.nn.includes(nNameFull) || nNameFull.includes(c.nn)))
       .map((c) => {
         let score = 0;
-        if (c.nn === nName) score += 100;
-        else if (c.nn.includes(nName)) score += 50;
+        if (c.nn === nName || c.nn === nNameFull) score += 100;
+        else if (c.nn.includes(nName) || c.nn.includes(nNameFull)) score += 50;
         else score += 20;
         // 有目标歌手时必须对上原唱，宁缺毋滥（避免播成别人的同名翻唱）
         if (nArtist) {
@@ -805,7 +870,7 @@ async function kuwoResolvePlayable(name, artist, excludeRid = '') {
   return null;
 }
 
-async function fallbackAudioFromMeta(source, id, meta) {
+async function fallbackAudioFromMeta(source, id, meta, preferKuwo = false) {
   if (!meta || !meta.name) return null;
   const mapKey = `${source}:${id}`;
   // 0) 之前命中过：优先复用上次的换源结果（免搜索/免匹配，直接 playurl 或取酷我直链）
@@ -837,30 +902,38 @@ async function fallbackAudioFromMeta(source, id, meta) {
       }
     }
   }
-  // 1) 优先 B 站：大量原曲音源可直接取 DASH 音轨，不受网易云 VIP/版权下架影响
-  if (source !== 'bilibili') {
+  // 1) B 站：大量原曲音源可直接取 DASH 音轨，不受网易云 VIP/版权下架影响
+  const biliTry = async () => {
+    if (source === 'bilibili') return null;
     const bili = await bilibiliAudioResolve(meta.name, meta.artist, meta.durationMs || 0);
-    if (bili) {
-      console.log(`[relay] 跨源兜底 ${source}:${id} → bilibili:${bili.bvid} ${bili.name}`);
-      rememberFallback(mapKey, { kind: 'bilibili', bvid: bili.bvid, cid: bili.cid, name: bili.name, author: bili.author });
-      return {
-        url: bili.url,
-        alt: bili.alt,
-        br: 128000,
-        fallback: { source: 'bilibili', id: bili.bvid, name: bili.name, artist: bili.author },
-      };
-    }
-  }
-  // 2) 酷我：仅接受原唱对得上的版本，避免播成翻唱/伴奏
-  const hit = await kuwoResolvePlayable(meta.name, meta.artist, source === 'kuwo' ? String(id) : '');
-  if (!hit) return null;
-  console.log(`[relay] 跨源兜底 ${source}:${id} → kuwo:${hit.rid} ${hit.name} - ${hit.artist}`);
-  rememberFallback(mapKey, { kind: 'kuwo', rid: hit.rid, name: hit.name, artist: hit.artist });
-  return {
-    url: hit.url,
-    br: 128000,
-    fallback: { source: 'kuwo', id: hit.rid, name: hit.name, artist: hit.artist },
+    if (!bili) return null;
+    console.log(`[relay] 跨源兜底 ${source}:${id} → bilibili:${bili.bvid} ${bili.name}`);
+    rememberFallback(mapKey, { kind: 'bilibili', bvid: bili.bvid, cid: bili.cid, name: bili.name, author: bili.author });
+    return {
+      url: bili.url,
+      alt: bili.alt,
+      br: 128000,
+      fallback: { source: 'bilibili', id: bili.bvid, name: bili.name, artist: bili.author },
+    };
   };
+  // 2) 酷我：仅接受原唱对得上的版本，避免播成翻唱/伴奏
+  const kuwoTry = async () => {
+    const hit = await kuwoResolvePlayable(meta.name, meta.artist, source === 'kuwo' ? String(id) : '');
+    if (!hit) return null;
+    console.log(`[relay] 跨源兜底 ${source}:${id} → kuwo:${hit.rid} ${hit.name} - ${hit.artist}`);
+    rememberFallback(mapKey, { kind: 'kuwo', rid: hit.rid, name: hit.name, artist: hit.artist });
+    return {
+      url: hit.url,
+      br: 128000,
+      fallback: { source: 'kuwo', id: hit.rid, name: hit.name, artist: hit.artist },
+    };
+  };
+  // preferKuwo（QQ 源）：先酷我锁原唱再 B 站，避免 B 站命中伴奏/翻唱；
+  // 腾讯独占曲（如周杰伦）酷我无原唱会自动落回 B 站官方音轨
+  if (preferKuwo) {
+    return (await kuwoTry()) || (await biliTry());
+  }
+  return (await biliTry()) || (await kuwoTry());
 }
 
 async function fallbackAudioUrl(source, id) {
@@ -1037,13 +1110,34 @@ async function neteaseFastFetch(query) {
       const j = await r.json();
       if (isNeteaseBlocked(j)) { markNeteaseBlocked(); return null; }
       if (!j || !j.playlist) return null;
-      const tracks = Array.isArray(j.playlist.tracks) ? j.playlist.tracks : [];
+      let tracks = Array.isArray(j.playlist.tracks) ? j.playlist.tracks : [];
+      const trackCount = Number(j.playlist.trackCount) || tracks.length;
+      const need = offset + limit;
+      // 部分榜单/歌单（如潮流风向榜）把 tracks 截断到 10 首：用完整的 trackIds + song/detail 批量补全
+      if (tracks.length < need && trackCount > tracks.length && Array.isArray(j.playlist.trackIds) && j.playlist.trackIds.length > tracks.length) {
+        const have = new Set(tracks.map((t) => Number(t.id)));
+        const want = j.playlist.trackIds.map((x) => Number(x && x.id)).filter((id) => id && !have.has(id)).slice(0, need - tracks.length);
+        for (let i = 0; i < want.length; i += 50) {
+          const chunk = want.slice(i, i + 50);
+          try {
+            const rr = await fetch(`https://music.163.com/api/song/detail/?ids=${encodeURIComponent(`[${chunk.join(',')}]`)}`, { headers, signal: AbortSignal.timeout(8000) });
+            if (!rr.ok) continue;
+            const jj = await rr.json();
+            if (isNeteaseBlocked(jj)) { markNeteaseBlocked(); break; }
+            (jj && Array.isArray(jj.songs) ? jj.songs : []).forEach((s) => {
+              if (!s || !s.id) return;
+              // song/detail 旧格式转成歌单接口的 al/ar 统一结构，前端直接消费
+              tracks.push(s.al ? s : { ...s, al: { id: s.album && s.album.id, name: (s.album && s.album.name) || '', picUrl: (s.album && s.album.picUrl) || '', pic: (s.album && (s.album.picIdStr || s.album.picStr)) || '' }, ar: s.artists, dt: s.duration });
+            });
+          } catch { /* 本批跳过 */ }
+        }
+      }
       // 透传歌单元信息（名称/封面/播放量），供发现页歌单卡片使用
       return JSON.stringify({ playlist: {
         name: j.playlist.name || '',
         coverImgUrl: j.playlist.coverImgUrl || '',
         playCount: Number(j.playlist.playCount) || 0,
-        trackCount: Number(j.playlist.trackCount) || tracks.length,
+        trackCount,
         tracks: tracks.slice(offset, offset + limit)
       } });
     }
@@ -1216,11 +1310,18 @@ async function apiFetchUpstream(normalized) {
           console.log(`[relay] 故障转移 → ${new URL(API_BASES[idx]).hostname}`);
           activeBase = idx;
         }
+        gdstudioFailStreak = 0;
         setApiCache(normalized, out.text);
         return { from: 'MISS', text: out.text };
       }
     }
     if (attempt === 0 && Date.now() - budgetStart < 18000) await new Promise((r) => setTimeout(r, 1500));
+  }
+  // 浏览器中转整轮失败：连续 2 轮即熔断 5 分钟，期间 gdstudio 依赖请求快速失败（站点卡顿主因）
+  gdstudioFailStreak++;
+  if (gdstudioFailStreak >= 2) {
+    gdstudioDownUntil = Date.now() + 5 * 60 * 1000;
+    console.log('[relay] gdstudio 连续整轮失败，熔断浏览器中转 5 分钟');
   }
   return null;
 }

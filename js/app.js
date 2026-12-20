@@ -10,7 +10,8 @@ import {
     LAST_SEARCH_STATE_STORAGE_KEY,
     STORAGE_KEYS_TO_SYNC,
     normalizeQuality,
-    normalizeSource
+    normalizeSource,
+    isBlockedArtist
 } from "./constants.js";
 import { dom } from "./dom.js";
 import { state, validateStateConsistency } from "./state.js";
@@ -34,6 +35,8 @@ import {
     attemptPaletteApplication,
     initTheme
 } from "./visual/aurora.js";
+import { initBeatBreathe, triggerSwitchRipple } from "./visual/beat-breathe.js?v=20261220c";
+import { initCursorAurora } from "./visual/cursor-aurora.js?v=20261220e";
 import {
     initSpotlightEffect,
     createDebugLogger,
@@ -60,9 +63,9 @@ import { initKeyboardShortcuts } from "./features/keyboard-shortcuts.js";
 import { initPlaybackSpeed } from "./features/playback-speed.js";
 import { initRadio } from "./features/radio.js";
 import { openListenStats, openListenHistory, openSceneRadio, toggleSpectrum, openDailyRec, openBlindBox, openHeartRadio, toggleSleepTimer, reloadSyncedStats, initFunTools, SCENES, openGuessGame, openAchievements } from "./features/fun-tools.js";
-import { openRadarExplorer } from "./features/radar.js?v=20261220d";
+import { openRadarExplorer } from "./features/radar.js?v=20261220e";
 import { initPrefetch } from "./features/prefetch.js";
-import { initHomeFeed } from "./features/home-feed.js?v=20261220f";
+import { initHomeFeed } from "./features/home-feed.js?v=20261221a";
 import {
     updateQualityLabel,
     updateSourceLabel,
@@ -419,6 +422,7 @@ export async function updateCurrentSongInfo(song, options = {}) {
     dom.currentSongArtist.textContent = Array.isArray(song.artist)
         ? song.artist.join(" / ")
         : (song.artist || "未知艺术家");
+    triggerSwitchRipple();
 
     if (loadArtwork) {
         // 跨源封面兜底：非网易云源解析失败/无字段时，用网易云反查命中歌曲的封面
@@ -460,30 +464,7 @@ export async function updateCurrentSongInfo(song, options = {}) {
                 setAlbumCoverImage(finalPicUrl, dom, state);
                 scheduleDeferredPaletteUpdate(finalPicUrl, state, dom, {}, debugLog);
             }
-            // 4. JOOX 封面有固定直链规律，直接拼 URL，绕开常宕机的 gdstudio 中转
-            else if (String(song.source || "").toLowerCase() === "joox") {
-                const picId = String(song.pic_id ?? "").trim();
-                const urlId = String(song.url_id ?? song.id ?? "").trim();
-                const raw = /^[0-9a-f]{16}$/i.test(picId) ? picId : (picId || urlId);
-                const direct = raw ? `https://image.joox.com/JOOXcover/0/${encodeURIComponent(raw)}/400` : "";
-                const probe = (u) => new Promise((resolve) => {
-                    if (!u) { resolve(false); return; }
-                    const im = new Image();
-                    const timer = setTimeout(() => resolve(false), 6000);
-                    im.onload = () => { clearTimeout(timer); resolve(true); };
-                    im.onerror = () => { clearTimeout(timer); resolve(false); };
-                    im.referrerPolicy = "no-referrer";
-                    im.src = u;
-                });
-                if (direct && await probe(direct)) {
-                    coverPicMemoryCache.set(cacheKey, direct);
-                    setAlbumCoverImage(direct, dom, state);
-                    scheduleDeferredPaletteUpdate(direct, state, dom, {}, debugLog);
-                } else if (!(await applyCrossCover(song, cacheKey))) {
-                    showAlbumCoverPlaceholder(dom, state);
-                }
-            }
-            // 5. 确实没有直链时，才向后端请求 types=pic 解析
+            // 4. 确实没有直链时，才向后端请求 types=pic 解析
             else if (song.pic_id) {
                 const picUrl = API.getPicUrl(song);
                 debugLog(`[封面请求] 解析接口: ${picUrl}`);
@@ -2690,6 +2671,8 @@ export async function bootstrap() {    validateStateConsistency(dom, { debugLog,
 
     setupEventHandlers();
     initTheme(dom, state);
+    initBeatBreathe(dom);
+    initCursorAurora(dom);
     initSettings(dom, state, { debugLog, manualSync: handleManualCloudSync });
     initFullscreenLyrics(state, dom);
     initKeyboardShortcuts(state, dom);
@@ -2706,6 +2689,16 @@ export async function bootstrap() {    validateStateConsistency(dom, { debugLog,
         autoPlayNext: () => autoPlayNext(state, dom, getAudioCallbacks()),
         updatePlayPauseButton: () => updatePlayPauseButton(dom)
     });
+
+    // 黑名单歌手清理（用户规则）：把已混入播放列表/收藏的冒名账号歌曲移除
+    try {
+        const plBefore = state.playlistSongs.length;
+        const favBefore = state.favoriteSongs.length;
+        state.playlistSongs = (state.playlistSongs || []).filter((s) => !isBlockedArtist(s));
+        state.favoriteSongs = (state.favoriteSongs || []).filter((s) => !isBlockedArtist(s));
+        if (state.playlistSongs.length !== plBefore) safeSetLocalStorage("playlistSongs", JSON.stringify(state.playlistSongs));
+        if (state.favoriteSongs.length !== favBefore) safeSetLocalStorage("favoriteSongs", JSON.stringify(state.favoriteSongs));
+    } catch (_) { /* ignore */ }
 
     // 渲染初始界面
     renderPlaylist(state, dom, getPlaylistCallbacks());
@@ -2766,7 +2759,8 @@ export async function bootstrap() {    validateStateConsistency(dom, { debugLog,
         console.warn("恢复上次搜索结果失败:", e);
     }
 
-    // 核心：异步加载云端 D1 数据漫游快照
+    // 核心：异步加载云端 D1 数据漫游快照（后台执行：内部 playSong 可能被自动播放策略挂住，绝不阻塞首页发现流）
+    (async () => {
     try {
         const remoteKeys = Array.from(STORAGE_KEYS_TO_SYNC);
         const snapshot = await persistentStorage.getItems(remoteKeys);
@@ -2795,6 +2789,7 @@ export async function bootstrap() {    validateStateConsistency(dom, { debugLog,
             });
         }
     }
+    })();
 
     // 网易云式发现流首页（仅桌面端）：每日推荐 / 推荐歌单 / 榜单精选 / 最近常听
     if (document.documentElement.classList.contains("desktop-view") && dom.container) {

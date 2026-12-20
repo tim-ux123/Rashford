@@ -584,6 +584,8 @@ async function refreshRadarList(refs) {
             return;
         }
         refs.items = result.songs;
+        // 换一批后广播新批次：首页私人雷达卡的封面同步跟随第一首歌
+        try { window.dispatchEvent(new CustomEvent("rf:radar-batch", { detail: { songs: refs.items } })); } catch (_) { /* ignore */ }
         // 记录本批到历史 + 本次会话已展示，供"换一批"和下次打开避开
         const keys = refs.items.map((s) => getSongKey(s)).filter(Boolean);
         keys.forEach((k) => refs.sessionShownKeys.add(k));
