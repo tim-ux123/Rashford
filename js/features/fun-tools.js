@@ -87,6 +87,29 @@ function ensureStyle() {
         .ft-guess-opt.is-bad { background: rgba(220,80,80,.15); border-color: #dc5050; color: #dc5050; }
         .ft-guess-opt:disabled { cursor: default; opacity: .92; }
         .ft-guess-actions { display: flex; justify-content: center; gap: 10px; }
+        .ft-guess-intro { font-size: .8rem; color: var(--text-secondary-color, #999); text-align: center; margin-bottom: 12px; }
+        .ft-guess-tiers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+        .ft-guess-tier { display: flex; flex-direction: column; gap: 6px; padding: 14px 10px; border-radius: 14px; border: 1px solid var(--apple-glass-border, rgba(128,128,128,.2)); background: var(--row-pill-bg, rgba(128,128,128,.08)); color: var(--text-color, #fff); font-family: inherit; cursor: pointer; transition: transform .14s ease, border-color .16s ease; }
+        .ft-guess-tier:hover { border-color: var(--primary-color); transform: translateY(-2px); }
+        .ft-guess-tier-name { font-size: .9rem; font-weight: 800; }
+        .ft-guess-tier-desc { font-size: .66rem; color: var(--text-secondary-color, #999); line-height: 1.45; }
+        .ft-guess-tier-best { font-size: .66rem; color: var(--primary-color); font-weight: 700; }
+        .ft-guess-mult { color: #e8a33d; font-weight: 800; }
+        .ft-guess-board-h { font-size: .74rem; font-weight: 700; color: var(--text-secondary-color, #999); margin: 12px 0 6px; }
+        .ft-guess-board { display: flex; flex-direction: column; gap: 4px; }
+        .ft-guess-board-item { font-size: .74rem; color: var(--text-secondary-color, #aaa); }
+        .ft-guess-board-item b { color: var(--primary-color); }
+        .tg-ring { width: 34px; height: 34px; margin-right: 10px; flex-shrink: 0; transform: rotate(-90deg); }
+        .tg-ring circle { fill: none; stroke-width: 4; }
+        .tg-ring-bg { stroke: rgba(128,128,128,.25); }
+        .tg-ring-fg { stroke: var(--primary-color); stroke-linecap: round; transition: stroke-dashoffset .1s linear, stroke .3s; }
+        .tg-warn .tg-ring-fg { stroke: #e0564f; }
+        .tg-warn { animation: tgPulse .8s ease infinite; }
+        @keyframes tgPulse { 50% { background: rgba(224,86,79,.14); } }
+        .ft-guess-final { text-align: center; padding: 14px 0 6px; }
+        .ft-guess-final-score { font-size: 2.6rem; font-weight: 900; color: var(--primary-color); line-height: 1.1; }
+        .ft-guess-final-sub { font-size: .8rem; color: var(--text-secondary-color, #999); margin-top: 6px; }
+        .ft-guess-newbest { display: inline-block; margin-top: 8px; font-size: .74rem; font-weight: 700; color: #e8a33d; border: 1px solid rgba(232,163,61,.4); border-radius: 999px; padding: 3px 12px; }
 
         /* 听歌成就 */
         .ft-ach-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 10px; margin-top: 10px; }
@@ -1188,7 +1211,14 @@ export function openBlindBox({ state, dom, onPick, notify }) {
 /* ─────────────────────────── 初始化 ─────────────────────────── */
 
 /* ─────────────────────────── 猜歌挑战 ─────────────────────────── */
-const GUESS_KEY = "rashfordGuessBest.v1";
+const GUESS_BEST_KEY = "rashfordGuess.v2.best";
+const GUESS_BOARD_KEY = "rashfordGuess.v2.board";
+const GUESS_ROUNDS = 10;
+const GUESS_TIERS = {
+    easy: { name: "入门", gain: 10, clip: 12, desc: "副歌片段 12 秒 · 可加时" },
+    mid: { name: "进阶", gain: 20, clip: 8, desc: "前奏 8 秒 · 可加时" },
+    hard: { name: "地狱", gain: 40, clip: 5, desc: "尾奏 5 秒 · 不可加时" }
+};
 let guessAudio = null;
 
 function guessStopAudio() {
@@ -1196,6 +1226,28 @@ function guessStopAudio() {
         try { guessAudio.pause(); guessAudio.src = ""; } catch (_) { /* 忽略 */ }
         guessAudio = null;
     }
+}
+
+// 300ms 淡出代替硬切
+function guessFadeStop() {
+    const a = guessAudio;
+    if (!a) return;
+    guessAudio = null;
+    let v = a.volume;
+    const iv = setInterval(() => {
+        v -= 0.09;
+        if (v <= 0) { clearInterval(iv); try { a.pause(); a.src = ""; } catch (_) { /* 忽略 */ } }
+        else a.volume = Math.max(0, v);
+    }, 30);
+}
+
+function guessBestLoad() { try { return JSON.parse(localStorage.getItem(GUESS_BEST_KEY) || "{}") || {}; } catch (_) { return {}; } }
+function guessBoardLoad() { try { return JSON.parse(localStorage.getItem(GUESS_BOARD_KEY) || "[]") || []; } catch (_) { return []; } }
+function guessBoardPush(rec) {
+    const board = guessBoardLoad();
+    board.push(rec);
+    board.sort((a, b) => b.score - a.score);
+    safeSetLocalStorage(GUESS_BOARD_KEY, JSON.stringify(board.slice(0, 5)));
 }
 
 function guessPool(state) {
@@ -1220,107 +1272,292 @@ export function openGuessGame({ state, dom, notify }) {
         if (notify) notify("歌太少啦——先收藏或攒够 8 首歌再来玩", "warning");
         return;
     }
+    // 开局暂停主播放器，退出恢复，避免与猜歌片段叠音
+    const mainAudio = dom.audioPlayer || document.getElementById("audioPlayer");
+    const resumeMain = Boolean(mainAudio && !mainAudio.paused);
+
     guessStopAudio();
-    let best = 0;
-    try { best = Number(localStorage.getItem(GUESS_KEY) || 0) || 0; } catch (_) {}
-    let score = 0, round = 0, streak = 0, answered = true, current = null, snippetTimer = 0, roundTimer = 0, closed = false;
+    const bests = guessBestLoad();
+    let closed = false, tickTimer = 0, nextTimer = 0, fallbackTimer = 0;
 
-    const { mask, close } = createModal("ftGuessModal", "🎯 猜歌挑战", `
-        <div class="ft-guess-top">
-            <span class="ft-guess-score" id="tgScore">得分 0</span>
-            <span class="ft-guess-streak" id="tgStreak">连对 0</span>
-            <span class="ft-guess-best">历史最高 ${best}</span>
-        </div>
-        <div class="ft-guess-stage" id="tgStage">准备中…</div>
-        <div class="ft-guess-options" id="tgOptions"></div>
-        <div class="ft-guess-actions">
-            <button type="button" class="ft-btn" id="tgMore"><i class="fas fa-forward"></i> 再听 10 秒</button>
-            <button type="button" class="ft-btn" id="tgNext"><i class="fas fa-rotate"></i> 跳过这题</button>
-        </div>`, () => { closed = true; clearTimeout(snippetTimer); clearTimeout(roundTimer); guessStopAudio(); }, "ft-modal--wide");
-
-    const stage = mask.querySelector("#tgStage");
-    const optionsEl = mask.querySelector("#tgOptions");
-    const scoreEl = mask.querySelector("#tgScore");
-    const streakEl = mask.querySelector("#tgStreak");
-    const moreBtn = mask.querySelector("#tgMore");
-
-    const saveBest = () => {
-        if (score > best) {
-            best = score;
-            try { localStorage.setItem(GUESS_KEY, String(best)); } catch (_) {}
-        }
+    const boardHtml = () => {
+        const board = guessBoardLoad();
+        if (!board.length) return "";
+        return `<div class="ft-guess-board-h">🏆 本地战绩 Top5</div><div class="ft-guess-board">` +
+            board.map((r, i) => `<span class="ft-guess-board-item"><b>${i + 1}.</b> ${r.score} 分 · ${(GUESS_TIERS[r.tier] || {}).name || r.tier} · ${r.date}</span>`).join("") + `</div>`;
     };
 
-    const finishRound = (ok, gain) => {
-        answered = true;
-        clearTimeout(snippetTimer);
-        guessStopAudio();
-        optionsEl.querySelectorAll(".ft-guess-opt").forEach((b) => {
-            b.disabled = true;
-            if (b.dataset.name === current.name) b.classList.add("is-right");
-        });
-        if (ok) {
-            score += gain; streak += 1;
-            stage.innerHTML = `✅ 答对 +${gain}！<b>${esc(current.name)}</b> — ${esc(guessArtist(current))}`;
-            saveBest();
-        } else {
-            streak = 0;
-            stage.innerHTML = `❌ 答错了，答案是 <b>${esc(current.name)}</b> — ${esc(guessArtist(current))}`;
-        }
-        scoreEl.textContent = `得分 ${score}`;
-        streakEl.textContent = `连对 ${streak}`;
-        setTimeout(() => { if (!closed) nextRound(); }, 1700);
-    };
+    const { mask } = createModal("ftGuessModal", "🎯 猜歌挑战", `
+        <div id="tgBody"></div>`, () => {
+            closed = true;
+            clearInterval(tickTimer); clearTimeout(nextTimer); clearTimeout(fallbackTimer);
+            guessStopAudio();
+            if (resumeMain && mainAudio) mainAudio.play().catch(() => {});
+        }, "ft-modal--wide");
 
-    const nextRound = async () => {
-        round += 1;
-        answered = false;
-        moreBtn.disabled = false;
-        moreBtn.querySelector("span, i") && (moreBtn.innerHTML = '<i class="fas fa-forward"></i> 再听 10 秒');
-        optionsEl.innerHTML = "";
-        stage.textContent = `第 ${round} 轮 · 正在取歌…`;
-        current = pool[Math.floor(Math.random() * pool.length)];
-        let data = null;
-        try { data = await API.fetchJson(API.getSongUrl(current, "128")); } catch (_) {}
-        if (!data || !data.url) { nextRound(); return; }
-        if (answered || closed) return;   // 取歌期间被跳过/关闭
-        guessStopAudio();
-        guessAudio = new Audio(data.url);
-        guessAudio.preload = "auto";
-        guessAudio.volume = 0.85;
-        const dur = Number(current.duration) || 0;
-        const startAt = dur > 40 ? 15 + Math.random() * Math.min(dur - 55, 90) : 2;
-        guessAudio.addEventListener("loadedmetadata", () => {
-            try { guessAudio.currentTime = Math.min(startAt, Math.max(0, (guessAudio.duration || startAt + 14) - 12)); } catch (_) {}
-        });
-        guessAudio.addEventListener("canplay", () => { guessAudio && guessAudio.play().catch(() => {}); }, { once: true });
-        guessAudio.addEventListener("error", () => { if (!answered && !closed) nextRound(); });
-        const decoys = pool.filter((s) => s.name !== current.name)
-            .sort(() => Math.random() - 0.5).slice(0, 3).map((s) => s.name);
-        const opts = [...decoys, current.name].sort(() => Math.random() - 0.5);
-        optionsEl.innerHTML = opts.map((o) => `<button type="button" class="ft-guess-opt" data-name="${esc(o)}">${esc(o)}</button>`).join("");
-        optionsEl.querySelectorAll(".ft-guess-opt").forEach((btn) => {
-            btn.addEventListener("click", () => {
-                if (answered) return;
-                finishRound(btn.dataset.name === current.name, moreBtn.disabled ? 5 : 10);
+    const body = mask.querySelector("#tgBody");
+
+    function showIntro() {
+        body.innerHTML = `
+            <div class="ft-guess-intro">共 ${GUESS_ROUNDS} 题 · 连对 3 题 ×1.5、5 题 ×2 加分</div>
+            <div class="ft-guess-tiers">
+                ${Object.entries(GUESS_TIERS).map(([k, t]) => `
+                    <button type="button" class="ft-guess-tier" data-tier="${k}">
+                        <span class="ft-guess-tier-name">${t.name}</span>
+                        <span class="ft-guess-tier-desc">${t.desc}</span>
+                        <span class="ft-guess-tier-best">最高 ${bests[k] || 0} 分</span>
+                    </button>`).join("")}
+            </div>
+            ${boardHtml()}`;
+        body.querySelectorAll(".ft-guess-tier").forEach((btn) => btn.addEventListener("click", () => startGame(btn.dataset.tier)));
+    }
+
+    function startGame(tierKey) {
+        const tier = GUESS_TIERS[tierKey];
+        let score = 0, round = 0, streak = 0, maxStreak = 0, correct = 0;
+        let answered = true, current = null, extraUsed = false;
+        const used = new Set();
+
+        body.innerHTML = `
+            <div class="ft-guess-top">
+                <span class="ft-guess-score" id="tgScore">得分 0</span>
+                <span class="ft-guess-streak" id="tgStreak">连对 0</span>
+                <span class="ft-guess-mult" id="tgMult"></span>
+                <span class="ft-guess-best">${tier.name} · 最高 ${bests[tierKey] || 0}</span>
+            </div>
+            <div class="ft-guess-stage" id="tgStage">
+                <svg class="tg-ring" viewBox="0 0 44 44"><circle class="tg-ring-bg" cx="22" cy="22" r="19"/><circle class="tg-ring-fg" id="tgRing" cx="22" cy="22" r="19"/></svg>
+                <span id="tgStageText">准备中…</span>
+            </div>
+            <div class="ft-guess-options" id="tgOptions"></div>
+            <div class="ft-guess-actions">
+                <button type="button" class="ft-btn" id="tgMore" ${tierKey === "hard" ? "disabled" : ""}><i class="fas fa-forward"></i> 再听 5 秒</button>
+                <button type="button" class="ft-btn" id="tgNext"><i class="fas fa-rotate"></i> 跳过这题</button>
+            </div>`;
+
+        const stage = mask.querySelector("#tgStage");
+        const stageText = mask.querySelector("#tgStageText");
+        const ring = mask.querySelector("#tgRing");
+        const optionsEl = mask.querySelector("#tgOptions");
+        const scoreEl = mask.querySelector("#tgScore");
+        const streakEl = mask.querySelector("#tgStreak");
+        const multEl = mask.querySelector("#tgMult");
+        const moreBtn = mask.querySelector("#tgMore");
+        const RING_C = 2 * Math.PI * 19;
+        ring.style.strokeDasharray = String(RING_C);
+
+        const multOf = () => (streak >= 5 ? 2 : streak >= 3 ? 1.5 : 1);
+
+        function startCountdown(ms) {
+            clearInterval(tickTimer);
+            const deadline = Date.now() + ms;
+            let warned = false;
+            ring.style.strokeDashoffset = "0";
+            stage.classList.remove("tg-warn");
+            tickTimer = setInterval(() => {
+                if (closed || answered) { clearInterval(tickTimer); return; }
+                const remain = deadline - Date.now();
+                ring.style.strokeDashoffset = String(RING_C * (1 - Math.max(0, remain / ms)));
+                if (remain <= 3000 && !warned) { warned = true; stage.classList.add("tg-warn"); }
+                if (remain <= 0) { clearInterval(tickTimer); finishRound(false, true); }
+            }, 100);
+        }
+
+        function finishRound(ok, timeout) {
+            answered = true;
+            clearInterval(tickTimer); clearTimeout(fallbackTimer);
+            stage.classList.remove("tg-warn");
+            guessFadeStop();
+            optionsEl.querySelectorAll(".ft-guess-opt").forEach((b) => {
+                b.disabled = true;
+                if (b.dataset.name === current.name) b.classList.add("is-right");
+                else if (!ok && b.classList.contains("is-picked")) b.classList.add("is-bad");
             });
-        });
-        stage.textContent = `第 ${round} 轮 · 听片段，猜是哪首！`;
-        clearTimeout(snippetTimer);
-        snippetTimer = setTimeout(() => { if (!answered) finishRound(false, 0); }, 12000);
-    };
+            if (ok) {
+                const mult = multOf();
+                const gain = Math.round(tier.gain * mult * (extraUsed ? 0.5 : 1));
+                score += gain; streak += 1; maxStreak = Math.max(maxStreak, streak); correct += 1;
+                multEl.textContent = mult > 1 ? `×${mult}` : "";
+                stageText.innerHTML = `✅ 答对 +${gain}${extraUsed ? "（加时减半）" : ""}！<b>${esc(current.name)}</b> — ${esc(guessArtist(current))}`;
+            } else {
+                streak = 0;
+                multEl.textContent = "";
+                stageText.innerHTML = `${timeout ? "⏰ 时间到" : "⏭ 跳过"}，答案是 <b>${esc(current.name)}</b> — ${esc(guessArtist(current))}`;
+            }
+            scoreEl.textContent = `得分 ${score}`;
+            streakEl.textContent = `连对 ${streak}`;
+            extraUsed = false;
+            nextTimer = setTimeout(() => {
+                if (closed) return;
+                if (round >= GUESS_ROUNDS) endGame(); else nextRound();
+            }, 1700);
+        }
 
-    moreBtn.addEventListener("click", () => {
-        if (answered || moreBtn.disabled) return;
-        moreBtn.disabled = true;
-        moreBtn.innerHTML = '<i class="fas fa-forward"></i> 已加时';
-        clearTimeout(snippetTimer);
-        snippetTimer = setTimeout(() => { if (!answered) finishRound(false, 0); }, 10000);
+        async function nextRound() {
+            round += 1;
+            answered = false;
+            moreBtn.disabled = tierKey === "hard";
+            moreBtn.innerHTML = '<i class="fas fa-forward"></i> 再听 5 秒';
+            optionsEl.innerHTML = "";
+            stageText.textContent = `第 ${round}/${GUESS_ROUNDS} 题 · 正在取歌…`;
+            let candidates = pool.filter((s) => !used.has(String(s.id || s.url_id)));
+            if (!candidates.length) { used.clear(); candidates = pool; }
+            current = candidates[Math.floor(Math.random() * candidates.length)];
+            used.add(String(current.id || current.url_id));
+            let data = null;
+            try { data = await API.fetchJson(API.getSongUrl(current, "128")); } catch (_) {}
+            if (!data || !data.url) {
+                round -= 1;
+                nextTimer = setTimeout(() => { if (!closed) nextRound(); }, 400);
+                return;
+            }
+            if (answered || closed) return;   // 取歌期间被跳过/关闭
+            guessStopAudio();
+            guessAudio = new Audio(data.url);
+            guessAudio.preload = "auto";
+            guessAudio.volume = 0.85;
+            const dur = Number(current.duration) || 0;
+            let startAt = 2;
+            if (tierKey === "easy") startAt = dur > 40 ? 15 + Math.random() * Math.max(5, Math.min(dur - 55, 90)) : 2;
+            else if (tierKey === "hard") startAt = dur > 20 ? Math.max(dur - tier.clip - 4, dur * 0.65) : 2;
+            const clipSec = tier.clip;
+            let timed = false;
+            const beginTimer = () => { if (timed || answered || closed) return; timed = true; startCountdown(clipSec * 1000); };
+            guessAudio.addEventListener("loadedmetadata", () => {
+                try { guessAudio.currentTime = Math.min(startAt, Math.max(0, (guessAudio.duration || startAt + clipSec + 2) - clipSec - 1)); } catch (_) {}
+            });
+            guessAudio.addEventListener("canplay", () => { if (guessAudio) guessAudio.play().then(beginTimer).catch(beginTimer); }, { once: true });
+            guessAudio.addEventListener("error", () => { if (!answered && !closed) { round -= 1; nextRound(); } });
+            const decoys = pool.filter((s) => s.name !== current.name)
+                .sort(() => Math.random() - 0.5).slice(0, 3).map((s) => s.name);
+            const opts = [...decoys, current.name].sort(() => Math.random() - 0.5);
+            optionsEl.innerHTML = opts.map((o) => `<button type="button" class="ft-guess-opt" data-name="${esc(o)}">${esc(o)}</button>`).join("");
+            optionsEl.querySelectorAll(".ft-guess-opt").forEach((btn) => {
+                btn.addEventListener("click", () => {
+                    if (answered) return;
+                    btn.classList.add("is-picked");
+                    finishRound(btn.dataset.name === current.name, false);
+                });
+            });
+            stageText.textContent = `第 ${round}/${GUESS_ROUNDS} 题 · ${tier.name} · 听 ${clipSec} 秒猜歌名！`;
+            fallbackTimer = setTimeout(beginTimer, 6000);  // 兜底：加载慢也照常计时
+        }
+
+        moreBtn.addEventListener("click", () => {
+            if (answered || moreBtn.disabled) return;
+            extraUsed = true;
+            moreBtn.disabled = true;
+            moreBtn.innerHTML = '<i class="fas fa-forward"></i> 已加时（得分减半）';
+            startCountdown(5000);
+        });
+        mask.querySelector("#tgNext").addEventListener("click", () => {
+            if (!answered) finishRound(false, false);
+        });
+        nextRound();
+
+        function endGame() {
+            clearInterval(tickTimer); clearTimeout(nextTimer); clearTimeout(fallbackTimer);
+            guessFadeStop();
+            const isBest = score > (bests[tierKey] || 0);
+            if (isBest) {
+                bests[tierKey] = score;
+                safeSetLocalStorage(GUESS_BEST_KEY, JSON.stringify(bests));
+            }
+            if (score > 0) guessBoardPush({ score, tier: tierKey, streak: maxStreak, date: dateKeyOf(new Date()).slice(5) });
+            body.innerHTML = `
+                <div class="ft-guess-final">
+                    <div class="ft-guess-final-score">${score}</div>
+                    <div class="ft-guess-final-sub">${tier.name} · 答对 ${correct}/${GUESS_ROUNDS} · 最大连对 ${maxStreak}</div>
+                    ${isBest && score > 0 ? '<div class="ft-guess-newbest">🎉 该难度新纪录！</div>' : ""}
+                </div>
+                ${boardHtml()}
+                <div class="ft-actions">
+                    <button type="button" class="ft-btn" id="tgAgain"><i class="fas fa-rotate"></i> 再来一局</button>
+                    <button type="button" class="ft-btn" id="tgMode"><i class="fas fa-shuffle"></i> 换难度</button>
+                    <button type="button" class="ft-btn ft-btn--primary" id="tgPoster"><i class="fas fa-image-portrait"></i> 海报</button>
+                </div>`;
+            body.querySelector("#tgAgain").addEventListener("click", () => startGame(tierKey));
+            body.querySelector("#tgMode").addEventListener("click", showIntro);
+            body.querySelector("#tgPoster").addEventListener("click", () => openGuessPoster({ tier, score, correct, maxStreak }));
+        }
+    }
+
+    showIntro();
+}
+
+function openGuessPoster({ tier, score, correct, maxStreak }) {
+    ensureStyle();
+    ensureStyle2();
+    const { mask } = createModal("ftGuessPosterModal", "🖼 猜歌战绩海报", `
+        <div class="ft-poster-wrap">
+            <canvas id="tgPosterCanvas" width="800" height="1100"></canvas>
+            <div class="ft-actions"><button type="button" class="ft-btn ft-btn--primary" id="tgPosterSave" disabled><i class="fas fa-download"></i> 保存海报</button></div>
+        </div>`);
+    const canvas = mask.querySelector("#tgPosterCanvas");
+    const saveBtn = mask.querySelector("#tgPosterSave");
+    drawGuessPoster(canvas, { tier, score, correct, maxStreak }).then(() => { saveBtn.disabled = false; });
+    saveBtn.addEventListener("click", () => {
+        try {
+            const a = document.createElement("a");
+            a.download = `Rashford猜歌_${score}分_${dateKeyOf(new Date())}.png`;
+            a.href = canvas.toDataURL("image/png");
+            a.click();
+        } catch (_) { /* 忽略 */ }
     });
-    mask.querySelector("#tgNext").addEventListener("click", () => {
-        if (!answered) finishRound(false, 0);
+}
+
+async function drawGuessPoster(canvas, { tier, score, correct, maxStreak }) {
+    const ctx = canvas.getContext("2d");
+    const W = 400, H = 550;
+    ctx.setTransform(2, 0, 0, 2, 0, 0);
+    const accent = accentColor();
+    const FONT = '"PingFang SC","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif';
+    const bg = ctx.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, "#1d2433");
+    bg.addColorStop(1, "#0d1119");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+    const glow = ctx.createRadialGradient(W * 0.85, 30, 10, W * 0.85, 30, 320);
+    glow.addColorStop(0, hexA(accent, 0.5));
+    glow.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.fillStyle = "rgba(255,255,255,.55)";
+    ctx.font = `600 12px ${FONT}`;
+    ctx.fillText("R A S H F O R D · 猜歌挑战", 32, 56);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `800 64px ${FONT}`;
+    ctx.fillText(String(score), 32, 148);
+    ctx.fillStyle = accent;
+    ctx.font = `700 20px ${FONT}`;
+    ctx.fillText("分", 44 + String(score).length * 36, 148);
+    ctx.fillStyle = "rgba(255,255,255,.7)";
+    ctx.font = `400 15px ${FONT}`;
+    ctx.fillText(`${tier.name}难度 · 共 ${GUESS_ROUNDS} 题 · ${dateKeyOf(new Date())}`, 32, 186);
+
+    const cells = [["答对", `${correct} 题`], ["最大连对", `${maxStreak} 连`], ["难度", tier.name]];
+    cells.forEach(([label, val], i) => {
+        const x = 32 + i * 118;
+        ctx.fillStyle = "rgba(255,255,255,.07)";
+        roundRectPath(ctx, x, 224, 106, 78, 14);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = `700 18px ${FONT}`;
+        ctx.fillText(val, x + 14, 262);
+        ctx.fillStyle = "rgba(255,255,255,.5)";
+        ctx.font = `400 12px ${FONT}`;
+        ctx.fillText(label, x + 14, 288);
     });
-    nextRound();
+
+    ctx.strokeStyle = hexA(accent, 0.35);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(W - 70, H - 130, 46, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,.4)";
+    ctx.font = `400 11px ${FONT}`;
+    ctx.fillText("Rashford · 个人音乐空间 · 仅供学习交流", 32, H - 30);
 }
 
 /* ─────────────────────────── 听歌成就 ─────────────────────────── */
