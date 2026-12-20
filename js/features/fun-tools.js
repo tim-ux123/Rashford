@@ -1275,6 +1275,7 @@ export function openGuessGame({ state, dom, notify }) {
     // 开局暂停主播放器，退出恢复，避免与猜歌片段叠音
     const mainAudio = dom.audioPlayer || document.getElementById("audioPlayer");
     const resumeMain = Boolean(mainAudio && !mainAudio.paused);
+    if (resumeMain && mainAudio) mainAudio.pause();
 
     guessStopAudio();
     const bests = guessBestLoad();
