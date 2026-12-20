@@ -131,7 +131,7 @@
       box-shadow: var(--container-shadow);
       display: flex;
       flex-direction: column;
-      gap: 28px;
+      gap: 18px;
       transition: transform 0.4s var(--spring-snappy), box-shadow 0.4s ease, border-color 0.3s ease;
       will-change: transform;
     }
@@ -636,6 +636,73 @@
       color: var(--primary-color);
     }
 
+    /* 登录/注册分段切换 */
+    .seg-tabs {
+      display: flex;
+      padding: 4px;
+      border-radius: 14px;
+      background: var(--row-pill-bg, rgba(128,128,128,.08));
+      border: 1px solid var(--border-color);
+      gap: 4px;
+    }
+    .seg-tabs button {
+      flex: 1;
+      height: 38px;
+      border: none;
+      border-radius: 11px;
+      background: transparent;
+      color: var(--text-secondary-color);
+      font-family: inherit;
+      font-size: .9rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: color .2s ease, background .25s var(--spring-snappy), box-shadow .25s ease;
+    }
+    .seg-tabs button.on {
+      background: var(--primary-color);
+      color: #fff;
+      box-shadow: 0 6px 16px -4px var(--palette-glow);
+    }
+    body.dark-mode .seg-tabs button.on { color: #041611; font-weight: 700; }
+
+    /* 分隔线 */
+    .login-divider {
+      display: flex; align-items: center; gap: 10px;
+      font-size: .74rem; color: var(--text-tertiary-color);
+    }
+    .login-divider::before, .login-divider::after {
+      content: ""; flex: 1; height: 1px; background: var(--border-color);
+    }
+
+    /* 游客入口：幽灵链接条 */
+    .guest-entry {
+      display: flex; align-items: center; justify-content: center; gap: 8px;
+      height: 46px; border-radius: 14px;
+      border: 1px solid var(--border-color);
+      background: transparent;
+      color: var(--text-secondary-color);
+      font-size: .88rem; font-weight: 600;
+      text-decoration: none;
+      transition: border-color .2s var(--spring-snappy), color .2s ease, background .2s ease, transform .2s var(--spring-snappy);
+    }
+    .guest-entry:hover {
+      border-color: var(--primary-color);
+      color: var(--primary-color);
+      background: var(--item-hover-bg, rgba(128,128,128,.08));
+      transform: translateY(-1px);
+    }
+    .guest-entry .guest-arrow { transition: transform .2s var(--spring-snappy); }
+    .guest-entry:hover .guest-arrow { transform: translateX(3px); }
+
+    /* 入场动画 */
+    @keyframes loginRise { from { opacity: 0; transform: translateY(14px) scale(.985); } }
+    .login-card { animation: loginRise .5s var(--spring-snappy) both; }
+    .seg-tabs { animation: loginRise .5s .05s var(--spring-snappy) both; }
+    .login-form .field:nth-of-type(1) { animation: loginRise .5s .1s var(--spring-snappy) both; }
+    .login-form .field:nth-of-type(2) { animation: loginRise .5s .16s var(--spring-snappy) both; }
+    .btn-submit { animation: loginRise .5s .22s var(--spring-snappy) both; }
+    .guest-entry { animation: loginRise .5s .28s var(--spring-snappy) both; }
+
     /* 移动端响应式 */
     @media (max-width: 480px) {
       .login-shell {
@@ -714,6 +781,12 @@
         </div>
       </header>
 
+      <!-- 登录/注册分段切换 -->
+      <div class="seg-tabs" id="seg-tabs">
+        <button type="button" class="on" data-mode="login">登录</button>
+        <button type="button" data-mode="register">注册</button>
+      </div>
+
       <!-- 登录表单 -->
       <form class="login-form" id="login-form" novalidate>
         <div class="field" id="username-field">
@@ -780,14 +853,6 @@
           </div>
         </div>
 
-        <p class="login-hint" id="login-hint">登录后拥有独立的播放列表、收藏与记录。</p>
-
-        <!-- 登录 / 注册切换 -->
-        <p class="login-switch" style="text-align:center;margin:2px 0 10px;font-size:0.85rem;">
-          <span id="switch-text">还没有账号？</span>
-          <a href="javascript:void(0)" id="switch-mode" style="color:var(--primary-color,#a78bfa);font-weight:700;text-decoration:none;">注册一个新账号</a>
-        </p>
-
         <!-- 提交按钮 -->
         <button type="submit" class="btn-submit" id="submit-button">
           <span class="btn-text">进入 Rashford</span>
@@ -800,12 +865,15 @@
             <div></div><div></div><div></div><div></div>
           </div>
         </button>
+        <p class="login-hint" id="login-hint">登录后拥有独立的播放列表、收藏与记录。</p>
       </form>
 
+      <div class="login-divider">或</div>
+
       <!-- 游客模式入口（无需注册先体验，数据保存在独立临时空间） -->
-      <a href="/guest" id="guest-entry" style="display:flex;align-items:center;justify-content:center;gap:6px;height:46px;border-radius:14px;border:1px dashed var(--border-color);background:var(--component-bg);color:var(--text-secondary-color);font-size:0.86rem;font-weight:600;text-decoration:none;transition:all .2s ease;margin-top:-10px;">
+      <a href="/guest" id="guest-entry" class="guest-entry">
         <span>先以游客身份体验</span>
-        <span style="opacity:.7;">→</span>
+        <span class="guest-arrow">→</span>
       </a>
 
       <!-- 公网访问地址提示（本机访问且隧道在跑时显示，重启后地址会变） -->
@@ -973,34 +1041,35 @@
         passwordInput.value = passwordInput.value.replace(/[^\x00-\x7F]/g, '');
       });
 
-      // 8. 登录 / 注册模式切换
+      // 8. 登录 / 注册模式切换（分段页签）
       let mode = "login";
       const usernameInput = document.getElementById("username");
-      const switchLink = document.getElementById("switch-mode");
-      const switchText = document.getElementById("switch-text");
+      const segTabs = document.getElementById("seg-tabs");
       const btnText = submitBtn ? submitBtn.querySelector(".btn-text") : null;
       const descEl = document.getElementById("login-desc");
       const hintEl = document.getElementById("login-hint");
       const passLabel = document.getElementById("password-label");
 
-      switchLink?.addEventListener("click", () => {
-        mode = mode === "login" ? "register" : "login";
+      const setMode = (next) => {
+        if (next === mode) return;
+        mode = next;
+        segTabs?.querySelectorAll("button[data-mode]").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
         if (mode === "register") {
-          switchText.textContent = "已有账号？";
-          switchLink.textContent = "返回登录";
           if (btnText) btnText.textContent = "创建账号并进入";
           if (descEl) descEl.textContent = "创建属于你的音乐空间";
           if (hintEl) hintEl.textContent = "用户名 2-20 位，密码至少 6 位，数据彼此独立。";
           if (passLabel) passLabel.textContent = "设置密码";
         } else {
-          switchText.textContent = "还没有账号？";
-          switchLink.textContent = "注册一个新账号";
           if (btnText) btnText.textContent = "进入 Rashford";
           if (descEl) descEl.textContent = "登录你的音乐空间";
           if (hintEl) hintEl.textContent = "登录后拥有独立的播放列表、收藏与记录。";
           if (passLabel) passLabel.textContent = "密码";
         }
         if (usernameInput) usernameInput.focus();
+      };
+      segTabs?.addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-mode]");
+        if (btn) setMode(btn.dataset.mode);
       });
 
       // 9. 表单提交与 API 请求
