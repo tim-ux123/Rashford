@@ -833,6 +833,7 @@ export function openSceneRadio({ state, dom, onSongs }) {
                 const valid = (songs || []).filter((s) => s && s.name);
                 if (!valid.length) throw new Error("没有搜到合适的歌曲");
                 close();
+                bumpAch("scene");
                 if (typeof onSongs === "function") await onSongs(scene, valid);
             } catch (err) {
                 statusEl.textContent = "生成失败：" + (err && err.message ? err.message : "请稍后再试");
@@ -1056,6 +1057,7 @@ export function openDailyRec({ state, dom, onSongs }) {
         const list = songs.slice();
         const from = Math.max(0, Math.min(list.length - 1, Number(startIdx) || 0));
         close();
+        bumpAch("daily");
         if (typeof onSongs === "function") {
             try { await onSongs(list, from); } catch (_) { /* 外层负责提示 */ }
         }
@@ -1096,6 +1098,7 @@ export function toggleSpectrum({ dom, button }) {
     if (spectrum.on) { stopSpectrum(button); return; }
     const audio = dom && (dom.audioPlayer || document.getElementById("audioPlayer"));
     if (!audio) return;
+    bumpAch("spectrum");
     // 与节拍呼吸共用分析器单例（同一 audio 元素只能绑定一次 MediaElementSource）
     const pack = ensureAnalyser(audio);
     if (!pack) return;
@@ -1220,6 +1223,7 @@ export function openBlindBox({ state, dom, onPick, notify }) {
         rolling = false;
         rollBtn.disabled = false;
         rollBtn.innerHTML = '<i class="fas fa-dice"></i> 再摇一首';
+        bumpAch("blind");
         if (typeof onPick === "function") {
             try { await onPick(finalPick.song, finalPick.tag); } catch (_) { /* 播放失败由外层提示 */ }
         }
@@ -1776,8 +1780,60 @@ async function drawGuessPoster(canvas, { tier, score, correct, maxStreak, isBest
     ctx.fillText("♪", W - 52, 556);
 }
 
-/* ─────────────────────────── 听歌成就 ─────────────────────────── */
-const ACH_KEY = "rashfordAchievements.v1";
+/* ─────────────────────────── 听歌成就中心 ─────────────────────────── */
+const ACH_KEY = "rashfordAchievements.v1";          // 沿用旧版解锁记录，历史数据不丢
+const ACH_COUNTER_KEY = "rashfordAchCounters.v1";   // 玩法行为计数（盲盒 / 电台 / 频谱等）
+
+const ACH_RARITY = {
+    common:    { name: "普通", color: "#9aa4b2", xp: 10 },
+    rare:      { name: "稀有", color: "#3da9fc", xp: 25 },
+    epic:      { name: "史诗", color: "#a06bff", xp: 60 },
+    legendary: { name: "传说", color: "#ffb020", xp: 120 },
+};
+
+const ACH_CATS = [
+    { id: "all", name: "全部", icon: "✨" },
+    { id: "plays", name: "播放足迹", icon: "🎧" },
+    { id: "time", name: "光阴故事", icon: "⏳" },
+    { id: "library", name: "曲库藏书", icon: "📚" },
+    { id: "habit", name: "听觉习惯", icon: "🌗" },
+    { id: "fun", name: "玩法彩蛋", icon: "🎁" },
+];
+
+const ACH_LEVELS = [
+    { xp: 0, title: "听觉新兵" }, { xp: 40, title: "单曲学徒" }, { xp: 100, title: "旋律旅人" },
+    { xp: 180, title: "歌单游民" }, { xp: 280, title: "耳朵藏家" }, { xp: 400, title: "白金听众" },
+    { xp: 540, title: "黑胶大师" }, { xp: 700, title: "声浪指挥家" }, { xp: 840, title: "传说之耳" },
+    { xp: 900, title: "首席聆听官" },
+];
+
+function achCounters() {
+    let c = {};
+    try { c = JSON.parse(localStorage.getItem(ACH_COUNTER_KEY) || "{}") || {}; } catch (_) { c = {}; }
+    return {
+        blind: Math.max(0, Number(c.blind) || 0),
+        daily: Math.max(0, Number(c.daily) || 0),
+        scene: Math.max(0, Number(c.scene) || 0),
+        heart: Math.max(0, Number(c.heart) || 0),
+        spectrum: Math.max(0, Number(c.spectrum) || 0),
+    };
+}
+
+function bumpAch(kind) {
+    let c = {};
+    try { c = JSON.parse(localStorage.getItem(ACH_COUNTER_KEY) || "{}") || {}; } catch (_) { c = {}; }
+    c[kind] = Math.max(0, Number(c[kind]) || 0) + 1;
+    try { localStorage.setItem(ACH_COUNTER_KEY, JSON.stringify(c)); } catch (_) { /* 忽略 */ }
+}
+
+function achLevel(xp) {
+    let idx = 0;
+    for (let i = 0; i < ACH_LEVELS.length; i++) if (xp >= ACH_LEVELS[i].xp) idx = i;
+    const cur = ACH_LEVELS[idx];
+    const next = ACH_LEVELS[idx + 1] || null;
+    const pct = next ? Math.max(0, Math.min(1, (xp - cur.xp) / (next.xp - cur.xp))) : 1;
+    return { lv: idx + 1, title: cur.title, next, needXp: next ? next.xp - xp : 0, pct, max: ACH_LEVELS.length };
+}
 
 function achDataOf(state) {
     const stats = getStats();
@@ -1791,14 +1847,19 @@ function achDataOf(state) {
         if (!set.has(key(cursor))) cursor = new Date(today.getTime() - 86400000);
         while (set.has(key(cursor))) { streakDays += 1; cursor = new Date(cursor.getTime() - 86400000); }
     }
-    let maxSong = 0, maxArtist = 0, night = false, early = false;
+    let maxSong = 0, maxArtist = 0, night = false, early = false, owl = false, maxDaySec = 0;
     Object.values(stats.songs || {}).forEach((s) => { maxSong = Math.max(maxSong, Number(s.count) || 0); });
     Object.values(stats.artists || {}).forEach((a) => { maxArtist = Math.max(maxArtist, Number((a && a.count) || a) || 0); });
+    Object.values(stats.days || {}).forEach((v) => { maxDaySec = Math.max(maxDaySec, Number(v) || 0); });
     (stats.recent || []).forEach((r) => {
         const h = new Date(Number(r.time) || 0).getHours();
         if (h >= 0 && h < 5) night = true;
+        if (h >= 3 && h < 5) owl = true;
         if (h >= 5 && h < 7) early = true;
     });
+    const bests = guessBestLoad();
+    let guessBestMax = 0;
+    Object.values(bests).forEach((v) => { guessBestMax = Math.max(guessBestMax, Number(v) || 0); });
     return {
         totalPlays: Number(stats.totalPlays) || 0,
         hours: (Number(stats.totalSec) || 0) / 3600,
@@ -1806,28 +1867,152 @@ function achDataOf(state) {
         streakDays,
         favCount: (state.favoriteSongs || []).length,
         plCount: (state.playlistSongs || []).length,
-        maxSong, maxArtist, night, early,
+        maxSong, maxArtist, night, early, owl,
+        artists: Object.keys(stats.artists || {}).length,
+        maxDayHours: maxDaySec / 3600,
+        guessBestMax,
+        cnt: achCounters(),
     };
 }
 
 const ACHIEVEMENTS = [
-    { id: "first", icon: "🎵", name: "初来乍到", desc: "完成第一次播放", need: 1, val: (d) => d.totalPlays },
-    { id: "p100", icon: "🎧", name: "小有所闻", desc: "累计播放 100 次", need: 100, val: (d) => d.totalPlays },
-    { id: "p500", icon: "💿", name: "百炼听家", desc: "累计播放 500 次", need: 500, val: (d) => d.totalPlays },
-    { id: "h10", icon: "⏱", name: "耳朵富翁", desc: "累计收听 10 小时", need: 10, val: (d) => Math.floor(d.hours) },
-    { id: "h50", icon: "🕰", name: "时间收藏家", desc: "累计收听 50 小时", need: 50, val: (d) => Math.floor(d.hours) },
-    { id: "d7", icon: "🔥", name: "七日之约", desc: "连续 7 天有收听", need: 7, val: (d) => d.streakDays },
-    { id: "d30", icon: "📅", name: "月度陪伴", desc: "连续 30 天有收听", need: 30, val: (d) => d.streakDays },
-    { id: "fav50", icon: "❤️", name: "收藏达人", desc: "收藏 50 首歌", need: 50, val: (d) => d.favCount },
-    { id: "fav150", icon: "💚", name: "曲库囤货王", desc: "收藏 150 首歌", need: 150, val: (d) => d.favCount },
-    { id: "one20", icon: "🔁", name: "单曲循环狂", desc: "同一首歌听 20 次", need: 20, val: (d) => d.maxSong },
-    { id: "fan30", icon: "🌟", name: "歌手铁粉", desc: "同一歌手听 30 次", need: 30, val: (d) => d.maxArtist },
-    { id: "night", icon: "🌌", name: "深夜陪伴", desc: "凌晨 0-5 点听过歌", need: 1, val: (d) => (d.night ? 1 : 0) },
-    { id: "early", icon: "🌤", name: "早起鸟", desc: "清晨 5-7 点听过歌", need: 1, val: (d) => (d.early ? 1 : 0) },
+    /* 播放足迹 */
+    { id: "first", cat: "plays", rar: "common", icon: "🎵", name: "初来乍到", desc: "完成第一次播放", need: 1, val: (d) => d.totalPlays },
+    { id: "p100", cat: "plays", rar: "common", icon: "🎧", name: "小有所闻", desc: "累计播放 100 次", need: 100, val: (d) => d.totalPlays },
+    { id: "p500", cat: "plays", rar: "rare", icon: "💿", name: "百炼听家", desc: "累计播放 500 次", need: 500, val: (d) => d.totalPlays },
+    { id: "p2000", cat: "plays", rar: "epic", icon: "🚀", name: "万里挑一", desc: "累计播放 2000 次", need: 2000, val: (d) => d.totalPlays },
+    { id: "one20", cat: "plays", rar: "rare", icon: "🔁", name: "单曲循环狂", desc: "同一首歌听满 20 次", need: 20, val: (d) => d.maxSong },
+    /* 光阴故事 */
+    { id: "h10", cat: "time", rar: "common", icon: "⏱", name: "耳朵富翁", desc: "累计收听 10 小时", need: 10, val: (d) => Math.floor(d.hours) },
+    { id: "h50", cat: "time", rar: "rare", icon: "🕰", name: "时间收藏家", desc: "累计收听 50 小时", need: 50, val: (d) => Math.floor(d.hours) },
+    { id: "h200", cat: "time", rar: "epic", icon: "⌛", name: "光阴掮客", desc: "累计收听 200 小时", need: 200, val: (d) => Math.floor(d.hours) },
+    { id: "d7", cat: "time", rar: "rare", icon: "🔥", name: "七日之约", desc: "连续 7 天有收听", need: 7, val: (d) => d.streakDays },
+    { id: "d30", cat: "time", rar: "epic", icon: "📅", name: "月度陪伴", desc: "连续 30 天有收听", need: 30, val: (d) => d.streakDays },
+    { id: "d100", cat: "time", rar: "legendary", icon: "💯", name: "百日听缘", desc: "连续 100 天有收听", need: 100, val: (d) => d.streakDays },
+    { id: "day2h", cat: "time", rar: "rare", icon: "🏃", name: "马拉松夜听人", desc: "单日收听满 2 小时", need: 2, val: (d) => Math.floor(d.maxDayHours) },
+    /* 曲库藏书 */
+    { id: "fav50", cat: "library", rar: "common", icon: "❤️", name: "收藏达人", desc: "收藏 50 首歌", need: 50, val: (d) => d.favCount },
+    { id: "fav150", cat: "library", rar: "rare", icon: "💚", name: "曲库囤货王", desc: "收藏 150 首歌", need: 150, val: (d) => d.favCount },
+    { id: "fav400", cat: "library", rar: "epic", icon: "🏛️", name: "私人电台台长", desc: "收藏 400 首歌", need: 400, val: (d) => d.favCount },
+    { id: "pl100", cat: "library", rar: "rare", icon: "🧱", name: "歌单建筑师", desc: "播放列表存满 100 首", need: 100, val: (d) => d.plCount },
+    { id: "artist30", cat: "library", rar: "rare", icon: "🌐", name: "百家争鸣", desc: "听过 30 位不同歌手", need: 30, val: (d) => d.artists },
+    { id: "fan30", cat: "library", rar: "epic", icon: "🌟", name: "歌手铁粉", desc: "同一歌手累计听 30 次", need: 30, val: (d) => d.maxArtist },
+    /* 听觉习惯 */
+    { id: "night", cat: "habit", rar: "common", icon: "🌌", name: "深夜陪伴", desc: "凌晨 0-5 点听过歌", need: 1, val: (d) => (d.night ? 1 : 0) },
+    { id: "early", cat: "habit", rar: "common", icon: "🌤", name: "早起鸟", desc: "清晨 5-7 点听过歌", need: 1, val: (d) => (d.early ? 1 : 0) },
+    { id: "owl", cat: "habit", rar: "epic", icon: "🦉", name: "凌晨三点的灵魂", desc: "在凌晨 3-5 点也听过歌", need: 1, val: (d) => (d.owl ? 1 : 0), hidden: true, tip: "夜越深，歌越真" },
+    /* 玩法彩蛋（解锁前以 ??? 呈现） */
+    { id: "guess1", cat: "fun", rar: "common", icon: "🎯", name: "听觉测试员", desc: "猜歌挑战拿到过分数", need: 1, val: (d) => (d.guessBestMax > 0 ? 1 : 0), hidden: true, tip: "去猜歌挑战拿一次分" },
+    { id: "guess80", cat: "fun", rar: "epic", icon: "🥇", name: "黄金耳", desc: "猜歌挑战单场 ≥ 80 分", need: 80, val: (d) => d.guessBestMax, hidden: true, tip: "猜歌单场拿到 80 分" },
+    { id: "blind5", cat: "fun", rar: "rare", icon: "🎁", name: "盲盒常客", desc: "摇动听歌盲盒 5 次", need: 5, val: (d) => d.cnt.blind, hidden: true, tip: "多摇几次听歌盲盒" },
+    { id: "scene3", cat: "fun", rar: "rare", icon: "🧭", name: "场景旅人", desc: "启动场景电台 3 次", need: 3, val: (d) => d.cnt.scene, hidden: true, tip: "场景电台累计启动 3 次" },
+    { id: "spectrum1", cat: "fun", rar: "common", icon: "🌈", name: "看见声音", desc: "开启一次频谱可视化", need: 1, val: (d) => d.cnt.spectrum, hidden: true, tip: "播放器角落藏着频谱开关" },
+    { id: "heart1", cat: "fun", rar: "rare", icon: "💓", name: "心动信号", desc: "生成一次心动电台", need: 1, val: (d) => d.cnt.heart, hidden: true, tip: "试试心动电台" },
+    { id: "daily7", cat: "fun", rar: "rare", icon: "☀️", name: "每日之约", desc: "播放每日推荐 7 次", need: 7, val: (d) => d.cnt.daily, hidden: true, tip: "常听每日推荐就会遇见" },
 ];
 
+let achStyleInjected = false;
+function ensureAchStyle() {
+    if (achStyleInjected) return;
+    achStyleInjected = true;
+    const style = document.createElement("style");
+    style.id = "achxStyle";
+    style.textContent = `
+        .achx-mask { position: fixed; inset: 0; z-index: 2300; display: flex; align-items: center; justify-content: center; padding: 18px; opacity: 0; transition: opacity .22s ease; background: radial-gradient(90% 70% at 50% -10%, rgba(139,107,255,.18), rgba(0,0,0,0) 60%), rgba(5,7,14,.74); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
+        .achx-mask.is-in { opacity: 1; }
+        .achx-page { width: min(1060px, 96vw); height: min(880px, 94vh); display: flex; flex-direction: column; overflow: hidden; border-radius: 26px; background: linear-gradient(168deg, rgba(30,32,48,.94), rgba(13,15,25,.97)); border: 1px solid var(--apple-glass-border, rgba(255,255,255,.14)); box-shadow: 0 30px 90px rgba(0,0,0,.5); color: var(--text-color, #fff); transform: scale(.96) translateY(14px); transition: transform .26s cubic-bezier(.22,.9,.36,1); }
+        .achx-mask.is-in .achx-page { transform: none; }
+        .achx-top { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid rgba(255,255,255,.07); flex-shrink: 0; }
+        .achx-brand { font-size: 1rem; font-weight: 900; letter-spacing: .02em; }
+        .achx-btn { display: inline-flex; align-items: center; gap: 7px; border-radius: 999px; padding: 8px 16px; font-size: .8rem; font-weight: 700; font-family: inherit; color: var(--text-color, #fff); background: rgba(128,128,128,.14); border: 1px solid var(--apple-glass-border, rgba(255,255,255,.14)); cursor: pointer; transition: border-color .16s ease, color .16s ease, transform .14s ease; }
+        .achx-btn:hover { border-color: var(--ax, #8b6bff); color: var(--ax, #8b6bff); }
+        .achx-btn:active { transform: scale(.96); }
+        .achx-btn--go { background: linear-gradient(135deg, var(--ax, #8b6bff), #e8a33d); border-color: transparent; color: #fff; }
+        .achx-btn--go:hover { color: #fff; opacity: .92; }
+        .achx-body { flex: 1; overflow: auto; padding: 18px 22px 28px; scrollbar-width: thin; }
+        .achx-hero { position: relative; overflow: hidden; display: flex; align-items: center; gap: 24px; padding: 20px 24px; border-radius: 22px; background: linear-gradient(115deg, rgba(139,107,255,.16), rgba(255,176,32,.07) 60%, rgba(61,169,252,.1)); border: 1px solid rgba(255,255,255,.09); }
+        .achx-hero::before { content: "🏆"; position: absolute; right: -8px; bottom: -34px; font-size: 120px; opacity: .07; transform: rotate(-12deg); pointer-events: none; }
+        .achx-lv { position: relative; width: 124px; height: 124px; flex-shrink: 0; }
+        .achx-lv svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+        .achx-lv circle { fill: none; }
+        .achx-lv .rb { stroke: rgba(255,255,255,.1); }
+        .achx-lv .rf { stroke: var(--ax, #8b6bff); stroke-linecap: round; transition: stroke-dashoffset .8s cubic-bezier(.22,.9,.36,1); filter: drop-shadow(0 0 6px var(--ax, rgba(139,107,255,.6))); }
+        .achx-lv-in { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; }
+        .achx-lv-no { font-size: 2.2rem; font-weight: 900; line-height: 1; background: linear-gradient(135deg, #fff, var(--ax, #b9a4ff)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+        .achx-lv-tx { font-size: .56rem; font-weight: 700; letter-spacing: .28em; color: var(--text-secondary-color, #999); }
+        .achx-hinfo { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+        .achx-htitle { font-size: 1.35rem; font-weight: 900; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+        .achx-hlv { font-size: .72rem; font-weight: 700; color: var(--text-secondary-color, #999); }
+        .achx-xpbar { height: 10px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; }
+        .achx-xpbar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--ax, #8b6bff), #e8a33d); transition: width .9s cubic-bezier(.22,.9,.36,1); position: relative; }
+        .achx-xpbar i::after { content: ""; position: absolute; inset: 0; background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,.35) 50%, transparent 70%); animation: achxFlow 2.2s linear infinite; }
+        @keyframes achxFlow { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+        .achx-xptx { font-size: .74rem; color: var(--text-secondary-color, #aaa); }
+        .achx-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+        .achx-chip { font-size: .7rem; font-weight: 700; padding: 4px 12px; border-radius: 999px; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.09); color: var(--text-secondary-color, #bbb); }
+        .achx-chip--epic { color: #c9a6ff; border-color: rgba(160,107,255,.4); }
+        .achx-chip--leg { color: #ffd76a; border-color: rgba(255,176,32,.45); }
+        .achx-fresh { display: flex; flex-direction: column; gap: 4px; align-items: flex-end; flex-shrink: 0; max-width: 240px; text-align: right; animation: achxPop .5s cubic-bezier(.34,1.56,.64,1); }
+        .achx-fresh b { font-size: .8rem; color: #ffd76a; }
+        .achx-fresh span { font-size: .72rem; color: var(--text-secondary-color, #aaa); line-height: 1.6; }
+        .achx-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 18px 0 14px; }
+        .achx-tab { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 999px; font-size: .78rem; font-weight: 700; font-family: inherit; color: var(--text-secondary-color, #aaa); background: rgba(128,128,128,.1); border: 1px solid rgba(255,255,255,.08); cursor: pointer; transition: all .16s ease; }
+        .achx-tab em { font-style: normal; font-size: .64rem; opacity: .75; font-variant-numeric: tabular-nums; }
+        .achx-tab:hover { color: var(--text-color, #fff); border-color: rgba(255,255,255,.2); }
+        .achx-tab.is-on { color: #fff; background: var(--ax, #8b6bff); border-color: transparent; box-shadow: 0 4px 16px rgba(139,107,255,.35); }
+        .achx-wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 13px; }
+        .achx-card { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 20px 12px 14px; border-radius: 18px; text-align: center; background: rgba(128,128,128,.07); border: 1px solid rgba(255,255,255,.07); animation: achxCardIn .38s ease backwards; transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease; }
+        @keyframes achxCardIn { from { opacity: 0; transform: translateY(16px) scale(.95); } }
+        .achx-card:hover { transform: translateY(-4px); box-shadow: 0 12px 28px rgba(0,0,0,.3); }
+        .achx-r-common { --rc: #9aa4b2; }
+        .achx-r-rare { --rc: #3da9fc; }
+        .achx-r-epic { --rc: #a06bff; }
+        .achx-r-legendary { --rc: #ffb020; }
+        .achx-card.is-done { background: linear-gradient(180deg, rgba(255,255,255,.08), rgba(255,255,255,.02)); border-color: var(--rc); }
+        .achx-card.is-lock { opacity: .8; }
+        .achx-rr { position: absolute; top: 8px; right: 9px; font-size: .56rem; font-weight: 800; letter-spacing: .06em; color: var(--rc); opacity: .9; }
+        .achx-ring { position: relative; width: 66px; height: 66px; }
+        .achx-ring svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+        .achx-ring circle { fill: none; }
+        .achx-ring .rb { stroke: rgba(255,255,255,.1); }
+        .achx-ring .rf { stroke: var(--rc, var(--ax)); stroke-linecap: round; transition: stroke-dashoffset .6s ease; }
+        .achx-card.is-lock .rf { stroke: rgba(255,255,255,.18); }
+        .achx-ic { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 1.7rem; }
+        .achx-card.is-lock .achx-ic { filter: grayscale(.92); opacity: .55; }
+        .achx-nm { font-size: .86rem; font-weight: 800; }
+        .achx-ds { font-size: .66rem; line-height: 1.45; color: var(--text-secondary-color, #999); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+        .achx-ft { font-size: .62rem; color: var(--rc); font-weight: 700; font-variant-numeric: tabular-nums; }
+        .achx-card.is-lock .achx-ft { color: var(--text-tertiary-color, #777); font-weight: 500; }
+        .achx-card.is-fresh { animation: achxPop .55s cubic-bezier(.34,1.56,.64,1) backwards; }
+        .achx-card.is-fresh::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; background: linear-gradient(115deg, transparent 32%, rgba(255,255,255,.3) 50%, transparent 68%); animation: achxShine 1.5s ease .5s 2; }
+        @keyframes achxPop { from { transform: scale(.7); opacity: 0; } }
+        @keyframes achxShine { from { transform: translateX(-70%); opacity: 0; } 30% { opacity: 1; } to { transform: translateX(70%); opacity: 0; } }
+        .achx-r-legendary.is-done { animation: achxCardIn .38s ease backwards, achxLegGlow 2.8s ease-in-out 1s infinite; }
+        @keyframes achxLegGlow { 50% { box-shadow: 0 0 24px rgba(255,176,32,.35); border-color: #ffd76a; } }
+        .achx-pmask { position: fixed; inset: 0; z-index: 2400; display: flex; align-items: center; justify-content: center; padding: 18px; background: rgba(0,0,0,.55); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); animation: ftFadeIn .18s ease; }
+        .achx-pcard { width: min(440px, 94vw); max-height: 92vh; overflow: auto; border-radius: 22px; background: var(--container-bg, rgba(24,26,38,.96)); border: 1px solid var(--apple-glass-border, rgba(255,255,255,.14)); padding: 16px; color: var(--text-color, #fff); }
+        .achx-phead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; font-weight: 800; }
+        .achx-pcard canvas { width: 100%; height: auto; border-radius: 14px; display: block; }
+        .achx-pfoot { display: flex; justify-content: center; margin-top: 12px; }
+        @media (max-width: 760px) {
+            .achx-hero { flex-direction: column; align-items: flex-start; gap: 14px; }
+            .achx-fresh { align-items: flex-start; text-align: left; max-width: none; }
+            .achx-wall { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+            .achx-body { padding: 14px 14px 22px; }
+        }
+    `;
+    document.head.appendChild(style);
+}
+
+function achRingSvg(pct, r, sw) {
+    const size = (r + sw) * 2;
+    const c = 2 * Math.PI * r;
+    const off = c * (1 - Math.max(0, Math.min(1, pct)));
+    return `<svg viewBox="0 0 ${size} ${size}"><circle class="rb" cx="${size / 2}" cy="${size / 2}" r="${r}" stroke-width="${sw}"/><circle class="rf" cx="${size / 2}" cy="${size / 2}" r="${r}" stroke-width="${sw}" stroke-dasharray="${c}" stroke-dashoffset="${off}" transform="rotate(-90 ${size / 2} ${size / 2})"/></svg>`;
+}
+
 export function openAchievements({ state, dom, notify }) {
-    ensureStyle();
+    ensureAchStyle();
     const d = achDataOf(state);
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(ACH_KEY) || "{}") || {}; } catch (_) { saved = {}; }
@@ -1841,22 +2026,280 @@ export function openAchievements({ state, dom, notify }) {
     try { localStorage.setItem(ACH_KEY, JSON.stringify(saved)); } catch (_) {}
     if (fresh.length && notify) notify(`🏆 解锁成就：${fresh.map((a) => a.name).join("、")}`, "success");
 
-    const cards = ACHIEVEMENTS.map((a) => {
+    const doneList = ACHIEVEMENTS.filter((a) => saved[a.id]);
+    const xp = doneList.reduce((s, a) => s + ACH_RARITY[a.rar].xp, 0);
+    const lv = achLevel(xp);
+    const freshIds = new Set(fresh.map((a) => a.id));
+    const accent = accentColor();
+    const legCount = doneList.filter((a) => a.rar === "legendary").length;
+    const epicCount = doneList.filter((a) => a.rar === "epic").length;
+
+    const cards = ACHIEVEMENTS.map((a, i) => {
         const done = Boolean(saved[a.id]);
         const v = Math.min(a.val(d), a.need);
-        const pct = Math.round((v / a.need) * 100);
-        return `<div class="ft-ach-card${done ? " is-done" : ""}">
-            <span class="ft-ach-icon">${done ? a.icon : "🔒"}</span>
-            <span class="ft-ach-name">${esc(a.name)}</span>
-            <span class="ft-ach-desc">${esc(a.desc)}</span>
-            <span class="ft-ach-bar"><i style="width:${pct}%"></i></span>
-            <span class="ft-ach-prog">${done ? new Date(saved[a.id]).toLocaleDateString("zh-CN") + " 解锁" : `${v} / ${a.need}`}</span>
+        const pct = done ? 1 : v / a.need;
+        const mystery = a.hidden && !done;
+        return `<div class="achx-card achx-r-${a.rar}${done ? " is-done" : " is-lock"}${freshIds.has(a.id) ? " is-fresh" : ""}" data-cat="${a.cat}" style="animation-delay:${Math.min(i, 24) * 30}ms">
+            <span class="achx-rr">${ACH_RARITY[a.rar].name}</span>
+            <div class="achx-ring">${achRingSvg(pct, 28, 4)}<span class="achx-ic">${mystery ? "❓" : (done ? a.icon : "🔒")}</span></div>
+            <div class="achx-nm">${mystery ? "？？？" : esc(a.name)}</div>
+            <div class="achx-ds">${mystery ? esc(a.tip || "解锁后揭晓") : esc(a.desc)}</div>
+            <div class="achx-ft">${done ? new Date(saved[a.id]).toLocaleDateString("zh-CN") + " 解锁" : (mystery ? "隐藏成就" : `${v} / ${a.need}`)}</div>
         </div>`;
     }).join("");
-    const doneCount = ACHIEVEMENTS.filter((a) => saved[a.id]).length;
-    createModal("ftAchModal", "🏆 听歌成就", `
-        <div class="ft-status">已解锁 ${doneCount} / ${ACHIEVEMENTS.length}</div>
-        <div class="ft-ach-grid">${cards}</div>`, null, "ft-modal--wide");
+
+    const tabs = ACH_CATS.map((c, i) => {
+        const list = c.id === "all" ? ACHIEVEMENTS : ACHIEVEMENTS.filter((a) => a.cat === c.id);
+        const dn = list.filter((a) => saved[a.id]).length;
+        return `<button type="button" class="achx-tab${i === 0 ? " is-on" : ""}" data-cat="${c.id}">${c.icon} ${c.name}<em>${dn}/${list.length}</em></button>`;
+    }).join("");
+
+    const el = document.createElement("div");
+    el.className = "achx-mask";
+    el.style.setProperty("--ax", accent);
+    el.innerHTML = `
+        <div class="achx-page" role="dialog" aria-label="成就中心">
+            <div class="achx-top">
+                <button type="button" class="achx-btn" id="achxBack"><i class="fas fa-arrow-left"></i> 返回</button>
+                <span class="achx-brand">🏆 成就中心</span>
+                <button type="button" class="achx-btn achx-btn--go" id="achxPoster" style="margin-left:auto"><i class="fas fa-image"></i> 生成海报</button>
+            </div>
+            <div class="achx-body">
+                <div class="achx-hero">
+                    <div class="achx-lv">${achRingSvg(lv.pct, 54, 7)}
+                        <div class="achx-lv-in"><span class="achx-lv-no">${lv.lv}</span><span class="achx-lv-tx">LEVEL</span></div>
+                    </div>
+                    <div class="achx-hinfo">
+                        <div class="achx-htitle">${esc(lv.title)}<span class="achx-hlv">等级 ${lv.lv} / ${lv.max}</span></div>
+                        <div class="achx-xpbar"><i style="width:${Math.round(lv.pct * 100)}%"></i></div>
+                        <div class="achx-xptx">${lv.next ? `当前 ${xp} 经验 · 距「${esc(lv.next.title)}」还需 ${lv.needXp} 经验` : `已登顶全部等级 · 共收集 ${xp} 经验`}</div>
+                        <div class="achx-chips">
+                            <span class="achx-chip">🏅 已解锁 ${doneList.length} / ${ACHIEVEMENTS.length}</span>
+                            <span class="achx-chip">⚡ ${xp} 经验</span>
+                            <span class="achx-chip achx-chip--epic">💜 史诗 ${epicCount}</span>
+                            <span class="achx-chip achx-chip--leg">🌟 传说 ${legCount}</span>
+                        </div>
+                    </div>
+                    ${fresh.length ? `<div class="achx-fresh"><b>🎉 刚刚解锁</b><span>${fresh.map((a) => `${a.icon} ${esc(a.name)}`).join("<br>")}</span></div>` : ""}
+                </div>
+                <div class="achx-tabs">${tabs}</div>
+                <div class="achx-wall">${cards}</div>
+            </div>
+        </div>`;
+    document.body.appendChild(el);
+    requestAnimationFrame(() => el.classList.add("is-in"));
+
+    const posterData = { d, saved, doneList, xp, lv, accent };
+    const close = () => {
+        document.removeEventListener("keydown", onKey, true);
+        el.classList.remove("is-in");
+        setTimeout(() => el.remove(), 220);
+    };
+    const onKey = (e) => {
+        if (e.key !== "Escape") return;
+        if (document.querySelector(".achx-pmask")) return; // 海报层自己处理
+        close();
+    };
+    document.addEventListener("keydown", onKey, true);
+    el.addEventListener("click", (e) => { if (e.target === el) close(); });
+    el.querySelector("#achxBack").addEventListener("click", close);
+    el.querySelector("#achxPoster").addEventListener("click", () => showAchPoster(posterData));
+    el.querySelector(".achx-tabs").addEventListener("click", (e) => {
+        const tab = e.target.closest(".achx-tab");
+        if (!tab) return;
+        el.querySelectorAll(".achx-tab").forEach((t) => t.classList.toggle("is-on", t === tab));
+        const cat = tab.getAttribute("data-cat");
+        el.querySelectorAll(".achx-card").forEach((card) => {
+            card.style.display = cat === "all" || card.getAttribute("data-cat") === cat ? "" : "none";
+        });
+    });
+}
+
+function showAchPoster({ d, saved, doneList, xp, lv, accent }) {
+    ensureStyle();
+    const wrap = document.createElement("div");
+    wrap.className = "achx-pmask";
+    wrap.innerHTML = `
+        <div class="achx-pcard">
+            <div class="achx-phead"><span>🖼 成就海报</span><button type="button" class="achx-btn" id="achxPClose"><i class="fas fa-times"></i></button></div>
+            <canvas id="achxPosterCanvas" width="800" height="1200"></canvas>
+            <div class="achx-pfoot"><button type="button" class="achx-btn achx-btn--go" id="achxPosterSave" disabled><i class="fas fa-download"></i> 保存海报</button></div>
+        </div>`;
+    document.body.appendChild(wrap);
+    const canvas = wrap.querySelector("#achxPosterCanvas");
+    const saveBtn = wrap.querySelector("#achxPosterSave");
+    const close = () => { document.removeEventListener("keydown", onKey, true); wrap.remove(); };
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    document.addEventListener("keydown", onKey, true);
+    wrap.addEventListener("click", (e) => { if (e.target === wrap) close(); });
+    wrap.querySelector("#achxPClose").addEventListener("click", close);
+    drawAchPoster(canvas, { d, saved, doneList, xp, lv, accent }).then(() => { saveBtn.disabled = false; });
+    saveBtn.addEventListener("click", () => {
+        try {
+            const a = document.createElement("a");
+            a.download = `Rashford成就_LV${lv.lv}_${dateKeyOf(new Date())}.png`;
+            a.href = canvas.toDataURL("image/png");
+            a.click();
+        } catch (_) { /* 忽略 */ }
+    });
+}
+
+async function drawAchPoster(canvas, { d, saved, doneList, xp, lv, accent }) {
+    const ctx = canvas.getContext("2d");
+    const W = 400, H = 600;
+    ctx.setTransform(2, 0, 0, 2, 0, 0);
+    const FONT = '"PingFang SC","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif';
+
+    // 背景：深空渐变 + 双色氛围光
+    const bg = ctx.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, "#171f36");
+    bg.addColorStop(.55, "#0e1322");
+    bg.addColorStop(1, "#090c15");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+    const glowA = ctx.createRadialGradient(W - 40, 30, 10, W - 40, 30, 300);
+    glowA.addColorStop(0, hexA(accent, .38));
+    glowA.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = glowA;
+    ctx.fillRect(0, 0, W, H);
+    const glowB = ctx.createRadialGradient(20, H - 30, 10, 20, H - 30, 260);
+    glowB.addColorStop(0, "rgba(255,176,32,.16)");
+    glowB.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = glowB;
+    ctx.fillRect(0, 0, W, H);
+
+    // 头部：品牌 + 日期
+    ctx.fillStyle = "rgba(255,255,255,.5)";
+    ctx.font = `600 11px ${FONT}`;
+    ctx.fillText("R A S H F O R D", 32, 46);
+    const dateStr = dateKeyOf(new Date());
+    ctx.font = `500 10px ${FONT}`;
+    const dw = ctx.measureText(dateStr).width + 22;
+    ctx.fillStyle = "rgba(255,255,255,.08)";
+    roundRectPath(ctx, W - 32 - dw, 30, dw, 22, 11);
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,.6)";
+    ctx.fillText(dateStr, W - 32 - dw + 11, 45);
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `800 24px ${FONT}`;
+    ctx.fillText("🏆 听歌成就", 32, 96);
+
+    // 等级环
+    const cx = 82, cy = 178, r = 42;
+    ctx.lineCap = "round";
+    ctx.lineWidth = 9;
+    ctx.strokeStyle = "rgba(255,255,255,.09)";
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = accent;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * lv.pct);
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `900 34px ${FONT}`;
+    const lvTxt = String(lv.lv);
+    ctx.fillText(lvTxt, cx - ctx.measureText(lvTxt).width / 2, cy + 6);
+    ctx.fillStyle = "rgba(255,255,255,.5)";
+    ctx.font = `700 8px ${FONT}`;
+    ctx.fillText("L E V E L", cx - 17, cy + 24);
+
+    // 称号 + 汇总
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `900 22px ${FONT}`;
+    ctx.fillText(lv.title, 150, 162);
+    ctx.fillStyle = "rgba(255,255,255,.65)";
+    ctx.font = `600 12px ${FONT}`;
+    ctx.fillText(`已解锁 ${doneList.length} / ${ACHIEVEMENTS.length} 项成就 · 累计 ${xp} 经验`, 150, 188);
+    const rarOrder = ["legendary", "epic", "rare", "common"];
+    let rx = 150;
+    rarOrder.forEach((k) => {
+        const n = doneList.filter((a) => a.rar === k).length;
+        const rr = ACH_RARITY[k];
+        ctx.fillStyle = hexA(rr.color, .16);
+        roundRectPath(ctx, rx, 202, 58, 22, 11);
+        ctx.fill();
+        ctx.fillStyle = rr.color;
+        ctx.font = `700 10px ${FONT}`;
+        const t = `${rr.name} ${n}`;
+        ctx.fillText(t, rx + 10, 217);
+        rx += 64;
+    });
+
+    // 分类进度条
+    const cats = ACH_CATS.filter((c) => c.id !== "all");
+    cats.forEach((c, i) => {
+        const list = ACHIEVEMENTS.filter((a) => a.cat === c.id);
+        const dn = list.filter((a) => saved[a.id]).length;
+        const y = 256 + i * 26;
+        ctx.fillStyle = "rgba(255,255,255,.72)";
+        ctx.font = `600 11px ${FONT}`;
+        ctx.fillText(`${c.icon} ${c.name}`, 32, y + 9);
+        ctx.fillStyle = "rgba(255,255,255,.08)";
+        roundRectPath(ctx, 130, y, 200, 10, 5);
+        ctx.fill();
+        const w = Math.max(dn ? 10 : 0, Math.round((dn / list.length) * 200));
+        const g = ctx.createLinearGradient(130, 0, 330, 0);
+        g.addColorStop(0, accent);
+        g.addColorStop(1, "#e8a33d");
+        ctx.fillStyle = g;
+        roundRectPath(ctx, 130, y, w, 10, 5);
+        ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,.55)";
+        ctx.font = `700 10px ${FONT}`;
+        ctx.fillText(`${dn}/${list.length}`, 342, y + 9);
+    });
+
+    // 已解锁图标陈列（最多两行 10 个，按稀有度取前 10）
+    const rarRank = { legendary: 0, epic: 1, rare: 2, common: 3 };
+    const showcase = doneList.slice().sort((a, b) => rarRank[a.rar] - rarRank[b.rar]).slice(0, 10);
+    ctx.fillStyle = "rgba(255,255,255,.45)";
+    ctx.font = `700 10px ${FONT}`;
+    ctx.fillText(showcase.length ? "— 荣誉陈列 —" : "— 荣誉虚位以待，先去听歌吧 —", 32, 402);
+    showcase.forEach((a, i) => {
+        const x = 32 + (i % 5) * 68;
+        const y = 412 + Math.floor(i / 5) * 52;
+        ctx.fillStyle = hexA(ACH_RARITY[a.rar].color, .18);
+        roundRectPath(ctx, x, y, 44, 44, 12);
+        ctx.fill();
+        ctx.strokeStyle = hexA(ACH_RARITY[a.rar].color, .55);
+        ctx.lineWidth = 1;
+        roundRectPath(ctx, x, y, 44, 44, 12);
+        ctx.stroke();
+        ctx.font = `400 20px ${FONT}`;
+        ctx.fillText(a.icon, x + 12, y + 30);
+    });
+
+    // 均衡器装饰（柱形由经验值派生，同分同图）
+    const bars = 32, bw = (W - 64) / bars;
+    for (let i = 0; i < bars; i++) {
+        const seed = Math.abs(Math.sin(i * 12.9898 + xp * 0.7 + doneList.length)) * 43758.5453;
+        const h = 8 + (seed - Math.floor(seed)) * 42;
+        const g = ctx.createLinearGradient(0, 530 - h, 0, 530);
+        g.addColorStop(0, hexA(accent, .85));
+        g.addColorStop(1, hexA(accent, .05));
+        ctx.fillStyle = g;
+        roundRectPath(ctx, 32 + i * bw + 1.5, 530 - h, bw - 3, h, 2.5);
+        ctx.fill();
+    }
+
+    // 页脚
+    ctx.strokeStyle = "rgba(255,255,255,.08)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(32, 545);
+    ctx.lineTo(W - 32, 545);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,.45)";
+    ctx.font = `500 11px ${FONT}`;
+    ctx.fillText("Rashford · 个人音乐空间", 32, 572);
+    ctx.fillStyle = "rgba(255,255,255,.28)";
+    ctx.font = `400 10px ${FONT}`;
+    ctx.fillText("仅供学习交流 · 请支持正版音乐", 32, 590);
+    ctx.fillStyle = hexA(accent, .8);
+    ctx.font = `500 22px ${FONT}`;
+    ctx.fillText("♪", W - 52, 580);
 }
 
 export function initFunTools({ state, dom }) {
@@ -2210,6 +2653,7 @@ export function openHeartRadio({ state, dom, notify, onSongs }) {
             }
             if (picked.length < 3) throw new Error("相似歌曲太少，稍后再试");
             close();
+            bumpAch("heart");
             if (typeof onSongs === "function") await onSongs(picked, seeds);
         } catch (err) {
             statusEl.textContent = "生成失败：" + (err && err.message ? err.message : "请稍后再试");
