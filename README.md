@@ -2,6 +2,8 @@
 
 > 个人自用的网页音乐播放器。
 
+> ⚠️ **来源声明**：本项目基于开源项目 [Solara（akudamatata/Solara）](https://github.com/akudamatata/Solara) 二次开发，遵循其 **CC BY-NC-SA 4.0** 协议（署名 / 非商业 / 相同方式共享）。上游基础与本仓库二次开发贡献的完整划分见 [UPSTREAM.md](./UPSTREAM.md)。仅供个人学习研究，请支持正版音乐。
+
 ## ✨ 主要功能
 
 - **多用户账号**：注册 / 登录，每个账号独立保存播放列表、收藏与设置；密码使用 scrypt 加盐存储，数据存于本地 SQLite
